@@ -1,0 +1,126 @@
+{
+  "active_provider": "gemini",
+  "providers": {
+    "opencode": {
+      "name": "OpenCode Zen / Free Tier",
+      "type": "opencode",
+      "api_key": "",
+      "base_url": "https://opencode-zen.example/v1",
+      "model": "zen-free-orchestrator",
+      "enabled": true,
+      "is_local": false,
+      "available_models": [
+        "zen-free-orchestrator",
+        "deepseek-coder-v2-free",
+        "llama-3.3-70b-free"
+      ]
+    },
+    "nvidia_nim": {
+      "name": "NVIDIA NIM (Nemotron)",
+      "type": "openai_compatible",
+      "api_key": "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",
+      "base_url": "https://integrate.api.nvidia.com/v1",
+      "model": "nvidia/nemotron-3-ultra-550b-a55b",
+      "enabled": true,
+      "is_local": false,
+      "available_models": [
+        "nvidia/nemotron-4-340b-instruct",
+        "meta/llama-3.3-70b-instruct",
+        "meta/llama-3.1-70b-instruct",
+        "mistralai/mixtral-8x22b-instruct-v0.1"
+      ]
+    },
+    "gemini": {
+      "name": "Google Gemini",
+      "type": "gemini",
+      "api_key": "AQ.Ab8RN6LKs6vYUXO2DecSPZaCSxvOoqgA9PyFjqn8VaGwU3Y6YQ",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "model": "gemini-3.8-flash",
+      "enabled": true,
+      "is_local": false,
+      "available_models": [
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash-preview-tts",
+        "gemini-2.5-pro-preview-tts",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+        "gemini-pro-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash-image",
+        "gemini-3-flash-preview",
+        "gemini-3.1-pro-preview",
+        "gemini-3.1-pro-preview-customtools",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-3.1-flash-lite",
+        "gemini-3-pro-image-preview",
+        "gemini-3-pro-image",
+        "gemini-3.1-flash-image-preview",
+        "gemini-3.1-flash-image",
+        "gemini-3.1-flash-lite-image",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-omni-flash-preview",
+        "gemini-omni-1.1-flash",
+        "gemini-3.5-transcribe",
+        "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-3.1-flash-tts-preview",
+        "gemini-robotics-er-2-preview",
+        "gemini-2.5-computer-use-preview-10-2025"
+      ]
+    },
+    "ollama": {
+      "name": "Meta Llama / Local (Ollama)",
+      "type": "openai_compatible",
+      "api_key": "ollama",
+      "base_url": "http://localhost:11434/v1",
+      "model": "llama3.2:latest",
+      "enabled": true,
+      "is_local": true,
+      "available_models": [
+        "llama3.2:latest",
+        "qwen2.5-coder:latest",
+        "deepseek-r1:latest",
+        "mistral:latest"
+      ]
+    },
+    "openai": {
+      "name": "OpenAI (GPT-4o)",
+      "type": "openai_compatible",
+      "api_key": "",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o",
+      "enabled": true,
+      "is_local": false,
+      "available_models": [
+        "gpt-4o",
+        "gpt-4o-mini",
+        "o3-mini",
+        "o1",
+        "gpt-4-turbo"
+      ]
+    },
+    "anthropic": {
+      "name": "Anthropic (Claude)",
+      "type": "anthropic",
+      "api_key": "",
+      "base_url": "https://api.anthropic.com/v1",
+      "model": "claude-3-7-sonnet-20250219",
+      "enabled": true,
+      "is_local": false,
+      "available_models": [
+        "claude-3-7-sonnet-20250219",
+        "claude-3-5-sonnet-20241022",
+        "claude-3-5-haiku-20241022"
+      ]
+    }
+  },
+  "watcher": {
+    "fps": 1.5,
+    "diff_threshold": 4.0,
+    "console_red_alert": true,
+    "play_mode_detection": true
+  }
+}
