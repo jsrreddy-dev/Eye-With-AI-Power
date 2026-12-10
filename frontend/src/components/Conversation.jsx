@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArrowUp, Check, Circle, ImagePlus, LoaderCircle, Square, X } from 'lucide-react'
+import { AlertTriangle, ArrowUp, Check, Circle, ImagePlus, LoaderCircle, RotateCcw, Square, Undo2, Wrench, X } from 'lucide-react'
 import { toolEngine, toolLabel } from '../api'
 
 const MAX_IMAGES = 4
@@ -95,7 +95,51 @@ function Plan({ steps }) {
   )
 }
 
-function Run({ run, onImage, onOpenSettings }) {
+/** Follow-up actions under a finished run: undo it in Unity, try again, or fix the errors it left. */
+function RunActions({ run, isLast, busy, agent }) {
+  const [confirming, setConfirming] = useState(false)
+  const [state, setState] = useState(null) // { ok, message }
+  const r = run.result || {}
+  const canUndo = isLast && r.unity_undo && !run.undone
+  const canRetry = ['error', 'cancelled', 'step_limit'].includes(run.status)
+  const errors = r.new_console_errors || []
+  if (!canUndo && !canRetry && !errors.length && !state) return null
+
+  const undo = async () => {
+    setConfirming(false)
+    try {
+      await agent.undo(run.id) // the run then shows "Its changes were undone in Unity."
+      setState(null)
+    } catch (e) {
+      setState({ ok: false, message: e.message })
+    }
+  }
+
+  return (
+    <div className="run-actions">
+      {canUndo && (confirming
+        ? <>
+            <span>Undo everything this request changed in Unity?</span>
+            <button className="danger" onClick={undo}>Undo changes</button>
+            <button className="quiet" onClick={() => setConfirming(false)}>Keep them</button>
+          </>
+        : <button className="quiet" disabled={busy} onClick={() => setConfirming(true)}><Undo2 size={14} /> Undo these changes in Unity</button>)}
+      {!confirming && canRetry && (
+        <button className="quiet" disabled={busy} onClick={() => agent.start(run.goal, run.images || [])}><RotateCcw size={14} /> Try again</button>
+      )}
+      {!confirming && errors.length > 0 && (
+        <button className="quiet" disabled={busy} onClick={() => agent.start(fixGoal(errors))}><Wrench size={14} /> Fix these errors</button>
+      )}
+      {state && <span className={state.ok ? 'ok' : 'bad'} role="status">{state.message}</span>}
+    </div>
+  )
+}
+
+export const fixGoal = (errors) =>
+  'Fix these Unity console errors:\n' +
+  errors.slice(0, 5).map((e) => `- ${(e.message || String(e)).split('\n')[0]}`).join('\n')
+
+function Run({ run, onImage, onOpenSettings, isLast, agent }) {
   const r = run.result
   const live = run.status === 'running' || run.status === 'starting'
   return (
@@ -139,6 +183,8 @@ function Run({ run, onImage, onOpenSettings }) {
               <ul>{r.new_console_errors.map((e, i) => <li key={i}><code>{e.message || String(e)}</code></li>)}</ul>
             </div>
           )}
+          {run.undone && <p className="result-meta">Its changes were undone in Unity.</p>}
+          <RunActions run={run} isLast={isLast} busy={agent.running} agent={agent} />
         </div>
       )}
     </article>
@@ -209,7 +255,8 @@ export default function Conversation({ agent, health, onOpenSetup, onOpenSetting
             )}
           </div>
         )}
-        {runs.map((run) => <Run key={run.id} run={run} onImage={onImage} onOpenSettings={onOpenSettings} />)}
+        {runs.map((run, i) => <Run key={run.id} run={run} onImage={onImage} onOpenSettings={onOpenSettings}
+          isLast={i === runs.length - 1} agent={agent} />)}
         <div ref={endRef} />
       </div>
 
@@ -235,7 +282,7 @@ export default function Conversation({ agent, health, onOpenSetup, onOpenSetting
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }}
-          placeholder={running ? 'Working on it…' : runs.length ? 'Ask for a change or something new' : 'Describe what you want'}
+          placeholder={running ? 'Working on it… (Esc to stop)' : runs.length ? 'Ask for a change or something new' : 'Describe what you want'}
           aria-label="Goal for the agent"
         />
         <div className="composer-actions">

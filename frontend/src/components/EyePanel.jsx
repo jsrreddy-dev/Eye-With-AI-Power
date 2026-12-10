@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { Crosshair, Pause, Play, RefreshCw, X } from 'lucide-react'
+import { Crosshair, Pause, Play, RefreshCw, Wrench, X } from 'lucide-react'
 import { api, useSocket } from '../api'
+import { fixGoal } from './Conversation'
 
 const EVENT_LABEL = { CONSOLE_ERROR: 'Console error', PLAY_MODE: 'Play mode', VISUAL_CHANGE: 'View changed' }
 
-export default function EyePanel({ onImage }) {
+export default function EyePanel({ onImage, onAsk, busy }) {
   const [status, setStatus] = useState({ is_running: false, target_hwnd: null, target_title: 'Primary display', roi: null })
   const [frame, setFrame] = useState(null)
   const [error, setError] = useState(null)
@@ -124,6 +125,10 @@ export default function EyePanel({ onImage }) {
                   <time>{ev.timestamp}</time>
                   <span className="ev-type">{EVENT_LABEL[ev.type] || ev.type}</span>
                   <span className="ev-desc">{ev.description}</span>
+                  {ev.type === 'CONSOLE_ERROR' && onAsk && (
+                    <button className="quiet ev-fix" disabled={busy} onClick={() => onAsk(fixGoal([{ message: ev.description }]))}
+                      title="Ask the agent to fix this error"><Wrench size={13} /> Fix</button>
+                  )}
                   {ev.thumbnail_b64 && (
                     <button className="ev-thumb" onClick={() => onImage({ mime: 'image/jpeg', data: ev.thumbnail_b64 })} aria-label="Show snapshot">
                       <img src={`data:image/jpeg;base64,${ev.thumbnail_b64}`} alt="" />

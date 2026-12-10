@@ -43,6 +43,23 @@ export default function App() {
   const finished = last && !['running', 'starting'].includes(last.status) ? last.id : null
   useEffect(() => { if (finished) loadHealth() }, [finished, loadHealth])
 
+  // A run that ends while the window is in the background marks the title until you come back.
+  useEffect(() => {
+    if (!finished || !document.hidden) return
+    const ok = last.status === 'completed' && !last.result?.failed_calls
+    document.title = `${ok ? '(Done)' : '(Needs a look)'} Eye With AI Power`
+    const reset = () => { if (!document.hidden) document.title = 'Eye With AI Power' }
+    document.addEventListener('visibilitychange', reset)
+    return () => document.removeEventListener('visibilitychange', reset)
+  }, [finished]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Esc stops a running request (unless a dialog is open: there Esc closes the dialog).
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape' && agent.running && !dialog && !image) agent.stop() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [agent, dialog, image])
+
   const settingsChanged = () => { loadSettings(); loadHealth() }
 
   return (
@@ -53,7 +70,7 @@ export default function App() {
         <Conversation agent={agent} health={health} onImage={setImage}
           onOpenSetup={() => setDialog('setup')} onOpenSettings={() => setDialog('settings')} />
         <div className="side">
-          <div hidden={view !== 'eye'} className="side-pane"><EyePanel onImage={setImage} /></div>
+          <div hidden={view !== 'eye'} className="side-pane"><EyePanel onImage={setImage} onAsk={(goal) => agent.start(goal)} busy={agent.running} /></div>
           {view === 'report' && <div className="side-pane"><ReportPanel refreshKey={finished} /></div>}
         </div>
       </main>

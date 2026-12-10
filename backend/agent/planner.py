@@ -144,6 +144,7 @@ class AgenticPlanner:
         started = time.time()
         final_text, outcome = "", "completed"
         new_errors: List[Dict[str, Any]] = []
+        undo_point: Optional[Dict[str, Any]] = None
         try:
             self._notify("AGENT_STARTED", {"goal": goal, "provider": provider.get("name"), "model": provider.get("model")})
             self._notify("AGENT_THINKING", {"message": "Checking which engines are connected…"})
@@ -155,6 +156,10 @@ class AgenticPlanner:
             if unity_ok:
                 try:
                     console_mark = (await self.unity.call("Unity_ReadConsoleLogs", {"limit": 1})).get("lastId")
+                except Exception:
+                    pass
+                try:  # bridges before 2.2 don't have it; undo is then just unavailable
+                    undo_point = await self.unity.call("Unity_MarkUndoPoint", {})
                 except Exception:
                     pass
 
@@ -209,11 +214,16 @@ class AgenticPlanner:
             self._task = None
 
         failed = sum(1 for e in self.execution_log if e["status"] == "FAILED")
+        changed_unity = any(e["status"] == "SUCCESS" and BY_NAME.get(e["tool"], {}).get("mutates")
+                            and (e["tool"].startswith("Unity_") or e["tool"] == "eye_blender_to_unity")
+                            for e in self.execution_log)
         summary = {
             "goal": goal, "outcome": outcome, "summary": final_text,
             "tool_calls": len(self.execution_log), "failed_calls": failed,
             "new_console_errors": new_errors[:10], "seconds": round(time.time() - started, 1),
             "provider": provider.get("name"), "model": provider.get("model"),
+            "unity_undo": {"group": undo_point.get("group"), "scene": undo_point.get("scene")}
+                          if undo_point and changed_unity else None,
         }
         self.history.append({"goal": goal, "summary": final_text[:400]})
         try:

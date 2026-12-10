@@ -90,6 +90,12 @@ export function useAgent() {
     }
   }
 
+  const undo = async (id) => {
+    const run = runs.find((r) => r.id === id)
+    await api('/api/agent/undo-unity', { method: 'POST', body: run.result.unity_undo })
+    setRuns((rs) => rs.map((r) => (r.id === id ? { ...r, undone: true } : r)))
+  }
+
   const stop = () => api('/api/agent/stop', { method: 'POST' }).catch(() => {})
 
   const clear = async () => {
@@ -97,5 +103,5 @@ export function useAgent() {
     setRuns([])
   }
 
-  return { runs, running, connected, start, stop, clear }
+  return { runs, running, connected, start, stop, clear, undo }
 }

@@ -27,7 +27,7 @@ namespace EyeWithAIPower
     [InitializeOnLoad]
     public class EyeMCPBridge : EditorWindow
     {
-        public const string BridgeVersion = "2.1.0";
+        public const string BridgeVersion = "2.2.0";
 
         static EyeMCPBridge()
         {
@@ -432,6 +432,8 @@ namespace EyeWithAIPower
                 { "Unity_CreateScript", CreateScript },
                 { "Unity_RefreshAssets", RefreshAssets },
                 { "Unity_Undo", UndoLast },
+                { "Unity_MarkUndoPoint", MarkUndoPoint },
+                { "Unity_RevertToUndoPoint", RevertToUndoPoint },
                 { "tools/list", ListTools },
             };
 
@@ -1271,6 +1273,26 @@ namespace EyeWithAIPower
         {
             Undo.PerformUndo();
             return Ok("Undid the last action");
+        }
+
+        // Used by the app (not offered to the AI): undo everything one request changed.
+        private static object MarkUndoPoint(Dictionary<string, object> p)
+        {
+            Undo.IncrementCurrentGroup();
+            Undo.SetCurrentGroupName("Eye With AI Power request");
+            return Ok("Undo point set", "group", Undo.GetCurrentGroup(), "scene", SceneManager.GetActiveScene().path);
+        }
+
+        private static object RevertToUndoPoint(Dictionary<string, object> p)
+        {
+            object g;
+            if (!p.TryGetValue("group", out g) || g == null) throw new BridgeException("Missing 'group'");
+            string scene = Str(p, "scene");
+            string active = SceneManager.GetActiveScene().path;
+            if (scene != null && scene != active)
+                throw new BridgeException("A different scene is open now, so that request's changes can't be undone automatically.");
+            Undo.RevertAllDownToGroup(Convert.ToInt32(g));
+            return Ok("Undid the request's changes in Unity");
         }
 
         private static object ListTools(Dictionary<string, object> p)

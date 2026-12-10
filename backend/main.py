@@ -411,6 +411,22 @@ async def run_agent(req: AgentGoalRequest):
     return {"success": True, "goal": req.goal}
 
 
+class UndoRequest(BaseModel):
+    group: int
+    scene: Optional[str] = None
+
+
+@app.post("/api/agent/undo-unity")
+async def undo_unity_run(req: UndoRequest):
+    """Revert everything a finished request changed in Unity (back to its undo point)."""
+    if agent_planner.is_running:
+        raise HTTPException(409, "Stop the agent before undoing.")
+    try:
+        return await unity_bridge.call("Unity_RevertToUndoPoint", req.model_dump())
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/agent/stop")
 def stop_agent():
     agent_planner.stop()

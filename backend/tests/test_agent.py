@@ -68,7 +68,7 @@ def test_tool_calls_run_and_results_feed_back(monkeypatch):
     result, events = run(agent)
 
     assert result["success"] and result["outcome"] == "completed" and result["summary"] == "Added a cube named Box."
-    assert [c[0] for c in unity.calls if c[0] != "Unity_ReadConsoleLogs"] == ["Unity_GetHierarchy", "Unity_CreateGameObject", "Unity_CaptureActiveView"]
+    assert [c[0] for c in unity.calls if c[0] not in ("Unity_ReadConsoleLogs", "Unity_MarkUndoPoint")] == ["Unity_GetHierarchy", "Unity_CreateGameObject", "Unity_CaptureActiveView"]
     assert unity.calls[-1] == ("Unity_ReadConsoleLogs", {"sinceId": 5, "errorsOnly": True, "limit": 20})  # final console check
     assert agent.steps == [{"id": 1, "task": "Add cube", "status": "IN_PROGRESS"}]
     tool_msg = seen[2]["messages"][-1]
@@ -203,3 +203,22 @@ def test_attached_images_reach_the_model(monkeypatch):
     assert result["success"]
     first = seen[0]["messages"][0]
     assert first["images"] == [img] and "1 reference image" in first["text"]
+
+
+def test_unity_undo_point_offered_only_after_unity_changes(monkeypatch):
+    class UndoEngine(FakeEngine):
+        async def call(self, method, params=None, timeout=45):
+            if method == "Unity_MarkUndoPoint":
+                self.calls.append((method, params))
+                return {"success": True, "group": 42, "scene": "Assets/Scenes/A.unity"}
+            return await super().call(method, params, timeout)
+
+    monkeypatch.setattr(planner_mod.provider_manager, "complete", scripted(
+        [("", [("Unity_CreateGameObject", {"name": "Box"})]), ("Done.", [])]))
+    result, _ = run(AgenticPlanner(UndoEngine(), FakeEngine(connected=False)))
+    assert result["unity_undo"] == {"group": 42, "scene": "Assets/Scenes/A.unity"}
+
+    monkeypatch.setattr(planner_mod.provider_manager, "complete", scripted(
+        [("", [("Unity_GetHierarchy", {})]), ("Looked.", [])]))
+    result, _ = run(AgenticPlanner(UndoEngine(), FakeEngine(connected=False)))
+    assert result["unity_undo"] is None  # nothing changed, nothing to undo
