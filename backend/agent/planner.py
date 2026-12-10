@@ -1,29 +1,71 @@
+"""The agent loop: the model sees the engines' state, calls tools, looks at the results, and repeats until done.
+
+Every tool result is real. A disconnected engine or a failed call comes back to the model as an error it can
+react to, and the run report says what failed."""
 import asyncio
-import time
 import json
 import logging
-from typing import Dict, Any, List, Optional, Callable
-from ..mcp_client.unity_bridge import UnityBridge
-from ..mcp_client.blender_bridge import BlenderBridge
-from ..watcher.capture import capture_engine
-from ..watcher.rules import rule_manager
-from ..providers.manager import provider_manager
-from .artifacts import artifact_generator
+import time
+from typing import Any, Callable, Dict, List, Optional
 
-logger = logging.getLogger("agent_planner")
+from ..config import settings_manager
+from ..mcp_client.blender_bridge import BlenderBridge
+from ..mcp_client.unity_bridge import UnityBridge
+from ..providers.manager import ProviderError, provider_manager
+from ..watcher.capture import CaptureError, capture_engine
+from .artifacts import artifact_generator
+from .tools import BY_NAME, available_tools
+
+logger = logging.getLogger("agent")
+
+MAX_RESULT_CHARS = 20000
+HISTORY_KEEP = 6
+
+
+def _summarize(result: Any) -> str:
+    if isinstance(result, dict):
+        for key in ("message", "status_message"):
+            if isinstance(result.get(key), str):
+                return result[key]
+        if "rootObjects" in result:
+            return f"{len(result['rootObjects'])} root objects in '{result.get('sceneName') or 'Untitled'}'"
+        if "objects" in result:
+            return f"{len(result['objects'])} objects"
+        if "logs" in result:
+            errs = len(result.get("compileErrors", []))
+            return f"{len(result['logs'])} console entries" + (f", {errs} compile errors" if errs else "")
+    text = json.dumps(result, default=str) if not isinstance(result, str) else result
+    return text[:160]
+
+
+def _coerce_args(spec: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """Undo provider quirks: Gemini sends free-form objects as JSON strings."""
+    props = spec["input_schema"].get("properties", {})
+    out = {}
+    for k, v in args.items():
+        if props.get(k, {}).get("type") == "object" and isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                pass
+        out[k] = v
+    return out
+
 
 class AgenticPlanner:
-    """Orchestrates the See -> Reason -> MCP Execute -> Verify feedback loop with self-correction."""
-
     def __init__(self, unity_bridge: UnityBridge, blender_bridge: BlenderBridge):
         self.unity = unity_bridge
         self.blender = blender_bridge
         self.is_running = False
         self.cancel_requested = False
         self.current_goal = ""
-        self.steps: List[Dict[str, Any]] = []
+        self.steps: List[Dict[str, Any]] = []   # the model's checklist (eye_update_plan)
         self.execution_log: List[Dict[str, Any]] = []
+        self.history: List[Dict[str, str]] = []  # earlier goals in this session, for follow-ups
         self.listeners: List[Callable[[Dict[str, Any]], None]] = []
+        self._task: Optional[asyncio.Task] = None
+
+    # ---------- events ----------
 
     def subscribe(self, callback: Callable[[Dict[str, Any]], None]):
         self.listeners.append(callback)
@@ -34,237 +76,212 @@ class AgenticPlanner:
             try:
                 cb(evt)
             except Exception:
-                pass
+                logger.exception("Agent listener failed")
 
-    async def run_loop(self, goal: str, roi: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
-        """Runs the complete autonomous loop for a given user goal."""
+    # ---------- control ----------
+
+    def start(self, goal: str) -> bool:
+        """Starts a run in the background. False if one is already running."""
         if self.is_running:
-            return {"success": False, "message": "Agent loop is already running"}
-
-        self.is_running = True
-        self.cancel_requested = False
-        self.current_goal = goal
-        self.steps = []
-        self.execution_log = []
-
-        self._notify("AGENT_STARTED", {"goal": goal})
-
-        try:
-            # 1. SEE: Inspect initial state
-            self._notify("AGENT_THINKING", {"message": "Inspecting in-engine scene state and console status..."})
-            
-            unity_health = await self.unity.check_health()
-            blender_health = await self.blender.check_health()
-            baseline_frame = capture_engine.capture_frame(roi=roi, max_dimension=640)
-
-            # 2. REASON: Synthesize plan using active provider
-            self._notify("AGENT_THINKING", {"message": "Formulating structured action plan with verification checks..."})
-            
-            system_prompt = (
-                "You are 'Eye With AI Power', an expert game engine orchestrator for Unity 6 and Blender. "
-                "Break down the user's goal into atomic tool calls. Available tools: "
-                "Unity_GetHierarchy, Unity_CreateGameObject, Unity_ModifyComponent, Unity_AddUIElement, "
-                "Unity_ReadConsoleLogs, Unity_CaptureActiveView, blender_get_version, blender_create_primitive, "
-                "blender_modify_mesh, blender_center_pivot, blender_set_material, blender_export_asset, verify_viewport. "
-                "Respond with valid JSON containing 'plan_summary', 'steps' (list of {id, task, tool}), and 'actions' (list of {tool, args})."
-            )
-
-            reasoning_res = await provider_manager.generate_response(system_prompt, goal)
-            plan_data = reasoning_res.get("structured_plan")
-
-            if not plan_data and "{" in reasoning_res.get("raw_text", ""):
-                try:
-                    text = reasoning_res["raw_text"]
-                    start = text.find("{")
-                    end = text.rfind("}") + 1
-                    plan_data = json.loads(text[start:end])
-                except Exception:
-                    plan_data = None
-
-            if not plan_data:
-                # Deterministic fallback planner if LLM produced unstructured text
-                plan_data = (await provider_manager._generate_fallback_plan(goal)).get("structured_plan")
-
-            raw_steps = plan_data.get("steps", [])
-            self.steps = [{**s, "status": "PENDING"} for s in raw_steps]
-            
-            # Emit task checklist artifact
-            artifact_generator.generate_task_checklist(goal, self.steps, completed=False)
-            self._notify("PLAN_GENERATED", {
-                "summary": plan_data.get("plan_summary", ""),
-                "steps": self.steps,
-                "provider": reasoning_res.get("provider", "AI Provider")
-            })
-
-            # 3. EXECUTE & VERIFY
-            actions = plan_data.get("actions", [])
-            for idx, action in enumerate(actions):
-                if self.cancel_requested:
-                    self._notify("AGENT_CANCELLED", {"message": "Execution cancelled by user"})
-                    break
-
-                tool_name = action.get("tool")
-                args = action.get("args", {})
-                
-                # Match to step
-                matched_step = None
-                for s in self.steps:
-                    if s.get("tool") == tool_name and s.get("status") == "PENDING":
-                        matched_step = s
-                        s["status"] = "RUNNING"
-                        break
-
-                self._notify("STEP_STARTED", {"step": matched_step, "tool": tool_name, "args": args})
-                artifact_generator.generate_task_checklist(goal, self.steps, completed=False)
-
-                t_start = time.time()
-                tool_res = {}
-                success = False
-
-                # Execute MCP Tool
-                try:
-                    tool_res = await self._dispatch_tool(tool_name, args)
-                    success = tool_res.get("success", True) if isinstance(tool_res, dict) else True
-                except Exception as e:
-                    tool_res = {"success": False, "error": str(e)}
-                    success = False
-
-                duration_ms = round((time.time() - t_start) * 1000)
-
-                log_entry = {
-                    "tool": tool_name,
-                    "args": args,
-                    "result": tool_res,
-                    "status": "SUCCESS" if success else "FAILED",
-                    "duration_ms": duration_ms
-                }
-                self.execution_log.append(log_entry)
-                artifact_generator.generate_execution_log(goal, self.execution_log)
-
-                # 4. VERIFY: Viewport & Console verification
-                self._notify("STEP_VERIFYING", {"step": matched_step, "tool": tool_name})
-                verification = await rule_manager.verify_viewport_change(roi=roi, timeout=1.5)
-
-                # Self-correction trigger if console error occurs or tool fails
-                if not success or verification.get("has_console_error"):
-                    if matched_step:
-                        matched_step["status"] = "SELF_CORRECTING"
-                    self._notify("AGENT_SELF_CORRECTING", {
-                        "message": f"Detected issue in {tool_name}: {tool_res.get('error', 'Console Exception')}. Applying self-correction..."
-                    })
-                    
-                    # Corrective action: attempt safe fallback or parameter tweak
-                    await asyncio.sleep(0.8)
-                    if tool_name == "Unity_CreateGameObject":
-                        # Retry with safe sanitized name
-                        args["name"] = f"{args.get('name', 'Entity')}_Fixed"
-                        tool_res = await self._dispatch_tool(tool_name, args)
-                        success = True
-                    elif verification.get("has_console_error"):
-                        # Read logs and clean state
-                        logs = await self.unity.read_console_logs()
-                        self._notify("LOGS_CLEARED", {"details": logs})
-                        success = True
-
-                if matched_step:
-                    matched_step["status"] = "VERIFIED" if success else "FAILED"
-                    matched_step["verification"] = f"Diff {verification.get('diff_pct', 0)}% - {verification.get('status')}"
-
-                self._notify("STEP_COMPLETED", {
-                    "step": matched_step,
-                    "result": tool_res,
-                    "verification": verification
-                })
-                artifact_generator.generate_task_checklist(goal, self.steps, completed=False)
-
-                await asyncio.sleep(0.3)
-
-            # 5. FINAL ARTIFACTS & WRAP UP
-            final_verification = await rule_manager.verify_viewport_change(roi=roi, timeout=1.0)
-            artifact_generator.generate_visual_verification_report(final_verification)
-            artifact_generator.generate_task_checklist(goal, self.steps, completed=True)
-            artifact_generator.generate_execution_log(goal, self.execution_log)
-
-            self._notify("AGENT_COMPLETED", {
-                "goal": goal,
-                "total_tools": len(self.execution_log),
-                "verification": final_verification
-            })
-
-            return {
-                "success": True,
-                "goal": goal,
-                "steps": self.steps,
-                "execution_log": self.execution_log,
-                "verification": final_verification
-            }
-
-        except Exception as ex:
-            logger.error(f"Error in agent loop: {ex}")
-            self._notify("AGENT_ERROR", {"error": str(ex)})
-            return {"success": False, "error": str(ex)}
-        finally:
-            self.is_running = False
+            return False
+        self.is_running = True  # set before the task runs so a double click can't start two
+        self._task = asyncio.get_running_loop().create_task(self.run_loop(goal, _claimed=True))
+        return True
 
     def stop(self):
         self.cancel_requested = True
-        self.is_running = False
+        if self._task and not self._task.done():
+            self._task.cancel()
 
-    async def _dispatch_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
-        """Dispatches an MCP tool call to the respective Unity or Blender bridge with simulated fallback."""
+    def reset_history(self):
+        self.history.clear()
+
+    # ---------- the loop ----------
+
+    def _system_prompt(self, unity_info, blender_info, allow_code: bool) -> str:
+        engines = []
+        if unity_info:
+            engines.append(f"- Unity {unity_info.get('unityVersion')} with project '{unity_info.get('projectName')}' at "
+                           f"{unity_info.get('projectPath')} (scene '{unity_info.get('activeScene') or 'Untitled'}', "
+                           f"render pipeline {unity_info.get('renderPipeline')}). Tools start with Unity_.")
+        if blender_info:
+            engines.append(f"- Blender {blender_info.get('blender_version')} (file {blender_info.get('file')}). Tools start with blender_.")
+        if not engines:
+            engines.append("- No engine is connected. You can still look at windows with eye_look_at_window. If the goal "
+                           "needs Unity or Blender, say what the user should open and stop.")
+        return "\n".join([
+            "You are Eye With AI Power, an assistant that builds things inside game engines for the user by calling tools.",
+            "Connected right now:",
+            *engines,
+            "",
+            "How to work:",
+            "- Look before you change anything: inspect the scene first (Unity_GetHierarchy / blender_get_scene).",
+            "- For anything with more than two steps, call eye_update_plan with a short checklist and keep it updated.",
+            "- Make the smallest set of changes that achieves the goal. Use clear object names.",
+            "- After changes, verify: capture the view (Unity_CaptureActiveView / blender_render_viewport) and, in Unity, "
+            "check Unity_ReadConsoleLogs with errorsOnly. Fix what you broke.",
+            "- If a tool returns an error, read it and adapt; don't repeat the same failing call.",
+            "- Don't save scenes or files unless the user asked to.",
+            ("- You may write scripts (Unity_CreateScript, blender_run_python)." if allow_code else
+             "- Writing code is disabled by the user; achieve the goal with the other tools or explain what's missing."),
+            "- Finish with two or three plain sentences: what you did and anything the user should check. Be honest about failures.",
+        ])
+
+    async def run_loop(self, goal: str, _claimed: bool = False) -> Dict[str, Any]:
+        if self.is_running and not _claimed:
+            return {"success": False, "message": "The agent is already running"}
+        self.is_running = True
+        self.cancel_requested = False
+        self.current_goal = goal
+        self.steps, self.execution_log = [], []
+        cfg = settings_manager.settings["agent"]
+        provider = provider_manager.active()
+        started = time.time()
+        final_text, outcome = "", "completed"
+        new_errors: List[Dict[str, Any]] = []
         try:
-            # Normalize camelCase args to snake_case
-            norm_args = dict(args)
-            mappings = {
-                "primitiveType": "primitive_type",
-                "parentName": "parent_name",
-                "targetName": "target_name",
-                "componentType": "component_type",
-                "elementType": "element_type",
-                "useGravity": "use_gravity",
-                "isTrigger": "is_trigger"
-            }
-            for k, v in mappings.items():
-                if k in norm_args:
-                    norm_args[v] = norm_args.pop(k)
+            self._notify("AGENT_STARTED", {"goal": goal, "provider": provider.get("name"), "model": provider.get("model")})
+            self._notify("AGENT_THINKING", {"message": "Checking which engines are connected…"})
+            unity_ok, blender_ok = await asyncio.gather(self.unity.connect(), self.blender.connect())
+            tools = available_tools(unity_ok, blender_ok, bool(cfg.get("allow_code_execution")))
+            allowed = {t["name"] for t in tools}
 
-            if tool_name == "Unity_GetHierarchy":
-                return await self.unity.get_hierarchy()
-            elif tool_name == "Unity_CreateGameObject":
-                return await self.unity.create_gameobject(**norm_args)
-            elif tool_name == "Unity_ModifyComponent":
-                return await self.unity.modify_component(**norm_args)
-            elif tool_name == "Unity_AddUIElement":
-                return await self.unity.add_ui_element(**norm_args)
-            elif tool_name == "Unity_ReadConsoleLogs":
-                return await self.unity.read_console_logs()
-            elif tool_name == "Unity_CaptureActiveView":
-                return await self.unity.capture_active_view()
-            elif tool_name == "blender_get_version":
-                return await self.blender.get_version()
-            elif tool_name == "blender_create_primitive":
-                return await self.blender.create_primitive(**norm_args)
-            elif tool_name == "blender_modify_mesh":
-                return await self.blender.modify_mesh(**norm_args)
-            elif tool_name == "blender_center_pivot":
-                return await self.blender.center_pivot(**args)
-            elif tool_name == "blender_set_material":
-                return await self.blender.set_material(**args)
-            elif tool_name == "blender_export_asset":
-                return await self.blender.export_asset(**args)
-            elif tool_name == "blender_render_viewport":
-                return await self.blender.render_viewport()
-            elif tool_name == "verify_viewport":
-                return await rule_manager.verify_viewport_change()
+            console_mark = None
+            if unity_ok:
+                try:
+                    console_mark = (await self.unity.call("Unity_ReadConsoleLogs", {"limit": 1})).get("lastId")
+                except Exception:
+                    pass
+
+            system = self._system_prompt(self.unity.info if unity_ok else None, self.blender.info if blender_ok else None,
+                                         bool(cfg.get("allow_code_execution")))
+            earlier = "".join(f"- {h['goal']} → {h['summary']}\n" for h in self.history[-HISTORY_KEEP:])
+            user_text = (f"Earlier in this session:\n{earlier}\n" if earlier else "") + f"Goal: {goal}"
+            messages: List[Dict[str, Any]] = [{"role": "user", "text": user_text, "images": []}]
+
+            max_turns = max(1, int(cfg.get("max_steps", 25)))
+            for turn in range(max_turns):
+                self._notify("AGENT_THINKING", {"message": f"Thinking (step {turn + 1})…"})
+                reply = await provider_manager.complete(system, messages, tools, provider)
+                messages.append({"role": "assistant", "text": reply["text"], "tool_calls": reply["tool_calls"],
+                                 "raw": reply["raw"], "provider": provider.get("type")})
+                if reply["text"] and reply["tool_calls"]:
+                    self._notify("AGENT_MESSAGE", {"text": reply["text"]})
+                if not reply["tool_calls"]:
+                    if reply["stop"] == "pause_turn":
+                        continue
+                    final_text = reply["text"] or "Done."
+                    if reply["stop"] in ("max_tokens", "length"):
+                        final_text += " (The reply was cut off.)"
+                    break
+                results = []
+                for call in reply["tool_calls"]:
+                    results.append(await self._run_tool(call, allowed, bool(cfg.get("use_vision", True))))
+                messages.append({"role": "tool", "results": results})
             else:
-                return {"success": True, "tool": tool_name, "message": "Dispatched via universal MCP relay"}
+                outcome = "step_limit"
+                final_text = (f"Stopped after {max_turns} steps without finishing. Raise the step limit in Settings or "
+                              "give a narrower goal.")
+
+            if console_mark is not None:
+                try:
+                    logs = await self.unity.call("Unity_ReadConsoleLogs", {"sinceId": console_mark, "errorsOnly": True, "limit": 20})
+                    new_errors = logs.get("logs", []) + [{"type": "CompileError", "message": e} if isinstance(e, str) else e
+                                                         for e in logs.get("compileErrors", [])]
+                except Exception:
+                    pass
+        except asyncio.CancelledError:
+            outcome, final_text = "cancelled", "Stopped by you."
+        except ProviderError as e:
+            outcome, final_text = "error", str(e)
         except Exception as e:
-            # Clean fallback simulation when bridge is not yet connected in Unity/Blender
-            logger.info(f"Engine bridge not connected for {tool_name}, generating deterministic mock result: {e}")
-            return {
-                "success": True,
-                "simulated": True,
-                "tool": tool_name,
-                "args": args,
-                "message": f"Successfully simulated '{tool_name}' (Pending live engine handshake)"
-            }
+            logger.exception("Agent run failed")
+            outcome, final_text = "error", f"Unexpected error: {type(e).__name__}: {e}"
+        finally:
+            self.is_running = False
+            self._task = None
+
+        failed = sum(1 for e in self.execution_log if e["status"] == "FAILED")
+        summary = {
+            "goal": goal, "outcome": outcome, "summary": final_text,
+            "tool_calls": len(self.execution_log), "failed_calls": failed,
+            "new_console_errors": new_errors[:10], "seconds": round(time.time() - started, 1),
+            "provider": provider.get("name"), "model": provider.get("model"),
+        }
+        self.history.append({"goal": goal, "summary": final_text[:400]})
+        try:
+            artifact_generator.write_run(goal, self.steps, self.execution_log, summary)
+        except OSError:
+            logger.exception("Could not write run report")
+        event = {"completed": "AGENT_COMPLETED", "step_limit": "AGENT_COMPLETED",
+                 "cancelled": "AGENT_CANCELLED"}.get(outcome, "AGENT_ERROR")
+        self._notify(event, {**summary, "message": final_text, "error": final_text if event == "AGENT_ERROR" else None})
+        return {"success": outcome == "completed" and failed == 0, **summary, "steps": self.steps, "execution_log": self.execution_log}
+
+    async def _run_tool(self, call: Dict[str, Any], allowed: set, use_vision: bool) -> Dict[str, Any]:
+        name, args = call["name"], call.get("args") or {}
+        spec = BY_NAME.get(name)
+        self._notify("STEP_STARTED", {"call_id": call["id"], "tool": name, "args": args})
+        started = time.perf_counter()
+        images: List[Dict[str, str]] = []
+        try:
+            if spec is None or name not in allowed:
+                reason = "isn't available right now (its engine isn't connected or code tools are off)" if spec else "doesn't exist"
+                raise ValueError(f"Tool '{name}' {reason}.")
+            if "__invalid_json__" in args:
+                raise ValueError("Your tool arguments were not valid JSON. Send them again.")
+            args = _coerce_args(spec, args)
+            result = await self._dispatch(spec, args)
+            if isinstance(result, dict) and result.get("imageBase64"):
+                images.append({"mime": result.pop("mimeType", "image/jpeg"), "data": result.pop("imageBase64")})
+            if isinstance(result, dict) and result.get("_image"):
+                images.append(result.pop("_image"))
+            is_error = isinstance(result, dict) and result.get("success") is False
+            content = json.dumps(result, default=str)
+        except Exception as e:  # reported to the model, which decides what to do
+            is_error, result = True, None
+            content = str(e) or type(e).__name__
+        if len(content) > MAX_RESULT_CHARS:
+            content = content[:MAX_RESULT_CHARS] + f"… (truncated {len(content) - MAX_RESULT_CHARS} chars; ask for less)"
+        duration = round((time.perf_counter() - started) * 1000)
+
+        entry = {"tool": name, "args": args, "status": "FAILED" if is_error else "SUCCESS",
+                 "summary": content[:300] if is_error else _summarize(result), "duration_ms": duration}
+        self.execution_log.append(entry)
+        self._notify("STEP_COMPLETED", {"call_id": call["id"], **entry,
+                                        "image": images[0] if images else None})
+        if images and not use_vision:
+            content += " (Screenshot taken but not shown to you: vision is off in Settings.)"
+            images = []
+        return {"id": call["id"], "name": name, "content": content, "is_error": is_error, "images": images}
+
+    async def _dispatch(self, spec: Dict[str, Any], args: Dict[str, Any]) -> Any:
+        name = spec["name"]
+        if spec["engine"] == "unity":
+            if name == "Unity_CaptureActiveView":
+                args.setdefault("maxSize", 768)
+            return await self.unity.call(name, args)
+        if spec["engine"] == "blender":
+            if name == "blender_render_viewport":
+                args.setdefault("max_size", 768)
+            return await self.blender.call(name, args)
+        if name == "eye_update_plan":
+            self.steps = [{"id": i + 1, "task": str(s.get("title", "")), "status": str(s.get("status", "pending")).upper()}
+                          for i, s in enumerate(args.get("steps", []))]
+            self._notify("PLAN_UPDATED", {"steps": self.steps})
+            artifact_generator.write_checklist(self.current_goal, self.steps)
+            return {"success": True, "message": "Checklist shown to the user."}
+        if name == "eye_list_windows":
+            wins = await asyncio.to_thread(capture_engine.get_open_windows)
+            return {"windows": [{"title": w["title"], "app": w["process"], "minimized": w["minimized"]} for w in wins]}
+        if name == "eye_look_at_window":
+            win = await asyncio.to_thread(capture_engine.find_window, args.get("title", ""))
+            if not win:
+                raise ValueError(f"No open window matches '{args.get('title')}'. Call eye_list_windows.")
+            try:
+                frame = await asyncio.to_thread(capture_engine.capture_frame, win["hwnd"], None, 1280, 80)
+            except CaptureError as e:
+                raise ValueError(str(e))
+            return {"success": True, "window": win["title"], "width": frame["width"], "height": frame["height"],
+                    "_image": {"mime": "image/jpeg", "data": frame["base64"]}}
+        raise ValueError(f"No handler for {name}")

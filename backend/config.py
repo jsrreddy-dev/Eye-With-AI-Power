@@ -126,6 +126,8 @@ DEFAULT_ENGINES = {
 
 # Old ids from earlier versions of this app.
 _RENAMED_PROVIDERS = {"opencode": "offline"}
+# Saved models that were defaults in earlier versions and have since been retired (prefix match).
+_RETIRED_MODELS = {"anthropic": ("claude-3", "claude-2", "claude-instant")}
 
 
 def _mask(key: str) -> str:
@@ -172,6 +174,8 @@ class SettingsManager:
                 if value is None or (field == "api_key" and not value):
                     continue  # an empty saved key must not hide one from the environment
                 if field == "name" and pid in DEFAULT_PROVIDERS:
+                    continue
+                if field == "model" and str(value).startswith(_RETIRED_MODELS.get(pid, ())):
                     continue
                 base[field] = value
 
