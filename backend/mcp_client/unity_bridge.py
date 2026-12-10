@@ -21,6 +21,16 @@ _HUB_DIR = Path(os.environ.get("APPDATA", Path.home())) / "UnityHub"
 _VERSION_RE = re.compile(r"BridgeVersion\s*=\s*\"([^\"]+)\"")
 
 
+def project_version(project: str) -> Optional[str]:
+    """The Unity version a project was last opened with (ProjectSettings/ProjectVersion.txt)."""
+    try:
+        text = (Path(project) / "ProjectSettings" / "ProjectVersion.txt").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    m = re.search(r"m_EditorVersion:\s*(\S+)", text)
+    return m.group(1) if m else None
+
+
 def bridge_version_of(path: Path) -> Optional[str]:
     try:
         m = _VERSION_RE.search(path.read_text(encoding="utf-8", errors="ignore"))
@@ -126,7 +136,7 @@ class UnityBridge:
             projects.append({
                 "title": entry.get("title") or Path(path).name,
                 "path": path,
-                "version": entry.get("version"),
+                "version": entry.get("version") or project_version(path),
                 "last_modified": entry.get("lastModified", 0),
                 **UnityBridge.bridge_status(path),
             })

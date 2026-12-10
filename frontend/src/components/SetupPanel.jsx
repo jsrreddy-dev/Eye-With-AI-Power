@@ -46,7 +46,7 @@ function UnityStep({ health }) {
             <li key={p.path}>
               <div>
                 <strong>{p.title}</strong>
-                <span className="muted small">{p.version ? `Unity ${p.version}` : ''}{p.is_open ? ', open now' : ''}</span>
+                <span className="muted small">{[p.version && `Unity ${p.version}`, p.is_open && 'open now'].filter(Boolean).join(', ')}</span>
                 <span className="path">{p.path}</span>
               </div>
               {p.bridge_installed && !p.bridge_outdated

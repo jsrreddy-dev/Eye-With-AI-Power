@@ -107,3 +107,12 @@ def test_blender_socket_client_handles_large_replies(monkeypatch):
             await b.call("nope")
         server.close()
     asyncio.run(go())
+
+
+def test_project_version_reads_projectversion_txt(tmp_path):
+    from backend.mcp_client.unity_bridge import project_version
+    (tmp_path / "ProjectSettings").mkdir()
+    (tmp_path / "ProjectSettings" / "ProjectVersion.txt").write_text(
+        "m_EditorVersion: 6000.7.0f1\nm_EditorVersionWithRevision: 6000.7.0f1 (abc)\n")
+    assert project_version(str(tmp_path)) == "6000.7.0f1"
+    assert project_version(str(tmp_path / "missing")) is None

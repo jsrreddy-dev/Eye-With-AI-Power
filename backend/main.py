@@ -14,7 +14,7 @@ from .agent.artifacts import artifact_generator
 from .agent.planner import AgenticPlanner
 from .config import settings_manager
 from .mcp_client.blender_bridge import BlenderBridge
-from .mcp_client.unity_bridge import CURRENT_BRIDGE_VERSION, UnityBridge
+from .mcp_client.unity_bridge import CURRENT_BRIDGE_VERSION, UnityBridge, project_version
 from .providers.manager import provider_manager
 from .security import LocalOnlyMiddleware
 from .watcher.capture import CaptureError, capture_engine
@@ -290,7 +290,7 @@ async def test_provider(provider_id: str):
 async def unity_projects():
     hub = await asyncio.to_thread(UnityBridge.hub_projects)
     known = {p["path"].lower() for p in hub}
-    recent = [{"title": Path(p).name, "path": p, "version": None, **UnityBridge.bridge_status(p)}
+    recent = [{"title": Path(p).name, "path": p, "version": project_version(p), **UnityBridge.bridge_status(p)}
               for p in settings_manager.settings["engines"]["recent_unity_projects"]
               if p.lower() not in known and Path(p).is_dir()]
     open_paths = {(e.get("project_path") or "").lower() for e in UnityBridge._editor_processes()}
