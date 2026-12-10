@@ -1,108 +1,78 @@
 import asyncio
+import itertools
 import json
 import logging
-import uuid
 from typing import Any, Dict, Optional
+
 import httpx
-import websockets
 
 logger = logging.getLogger("mcp_client")
 
-class JsonRpcClient:
-    """Universal JSON-RPC 2.0 Client supporting HTTP, WebSocket, and Raw Socket transports."""
+# Screenshots come back as base64 inside one JSON line; asyncio's default 64 KiB line limit is far too small.
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 
-    def __init__(self, http_url: Optional[str] = None, ws_url: Optional[str] = None, socket_host: Optional[str] = None, socket_port: Optional[int] = None):
+
+class BridgeError(RuntimeError):
+    """The engine answered with a JSON-RPC error (bad arguments, missing object, ...)."""
+
+
+class BridgeUnavailable(ConnectionError):
+    """Nothing is listening: the editor is closed or the bridge isn't installed."""
+
+
+class JsonRpcClient:
+    """JSON-RPC 2.0 over HTTP (Unity bridge) or newline-delimited TCP (Blender add-on)."""
+
+    _ids = itertools.count(1)
+
+    def __init__(self, http_url: Optional[str] = None, socket_host: Optional[str] = None, socket_port: Optional[int] = None):
         self.http_url = http_url
-        self.ws_url = ws_url
         self.socket_host = socket_host
         self.socket_port = socket_port
-        self._ws_conn = None
-        self._seq = 0
 
-    def _next_id(self) -> str:
-        self._seq += 1
-        return f"req_{self._seq}_{uuid.uuid4().hex[:6]}"
+    @staticmethod
+    def _payload(method: str, params: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": next(JsonRpcClient._ids), "method": method, "params": params or {}}
 
-    async def call_http(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 3.0) -> Dict[str, Any]:
-        """Dispatches a JSON-RPC 2.0 request via HTTP POST."""
+    @staticmethod
+    def _unwrap(data: Dict[str, Any]) -> Any:
+        if "error" in data and data["error"]:
+            err = data["error"]
+            raise BridgeError(err.get("message", str(err)) if isinstance(err, dict) else str(err))
+        return data.get("result")
+
+    async def call_http(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 30.0) -> Any:
         if not self.http_url:
             raise ValueError("HTTP URL not configured")
-        
-        payload = {
-            "jsonrpc": "2.0",
-            "id": self._next_id(),
-            "method": method,
-            "params": params or {}
-        }
-        
-        # Use fast connect timeout (1.0s) so disconnected ports failover instantly
-        timeout_config = httpx.Timeout(timeout, connect=1.0)
-        async with httpx.AsyncClient(timeout=timeout_config) as client:
-            resp = await client.post(self.http_url, json=payload, headers={"Content-Type": "application/json"})
-            resp.raise_for_status()
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=1.5)) as client:
+                resp = await client.post(self.http_url, json=self._payload(method, params))
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            raise BridgeUnavailable(f"Nothing is listening at {self.http_url}") from e
+        try:
             data = resp.json()
-            if "error" in data:
-                raise RuntimeError(f"JSON-RPC Error: {data['error']}")
-            return data.get("result", {})
+        except ValueError as e:
+            raise BridgeError(f"Bridge returned HTTP {resp.status_code} with a non-JSON body") from e
+        return self._unwrap(data)
 
-    async def call_socket(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 8.0) -> Dict[str, Any]:
-        """Dispatches a JSON-RPC 2.0 request via raw TCP socket (used by Blender MCP bridge)."""
+    async def call_socket(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 30.0) -> Any:
         if not self.socket_host or not self.socket_port:
             raise ValueError("Socket host/port not configured")
-
-        payload = {
-            "jsonrpc": "2.0",
-            "id": self._next_id(),
-            "method": method,
-            "params": params or {}
-        }
-        req_bytes = (json.dumps(payload) + "\n").encode("utf-8")
-
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(self.socket_host, self.socket_port),
-            timeout=timeout
-        )
         try:
-            writer.write(req_bytes)
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(self.socket_host, self.socket_port, limit=MAX_MESSAGE_BYTES), timeout=1.5)
+        except (OSError, asyncio.TimeoutError) as e:
+            raise BridgeUnavailable(f"Nothing is listening on {self.socket_host}:{self.socket_port}") from e
+        try:
+            writer.write((json.dumps(self._payload(method, params)) + "\n").encode("utf-8"))
             await writer.drain()
-
             line = await asyncio.wait_for(reader.readline(), timeout=timeout)
             if not line:
-                raise RuntimeError("Empty response received from socket")
-            
-            data = json.loads(line.decode("utf-8"))
-            if "error" in data:
-                raise RuntimeError(f"Socket JSON-RPC Error: {data['error']}")
-            return data.get("result", {})
+                raise BridgeError("The bridge closed the connection without answering")
+            return self._unwrap(json.loads(line.decode("utf-8")))
         finally:
             writer.close()
             try:
                 await writer.wait_closed()
             except Exception:
                 pass
-
-    async def ping_http(self, timeout: float = 2.0) -> bool:
-        """Pings the target HTTP endpoint to check if listening."""
-        if not self.http_url:
-            return False
-        try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                resp = await client.get(self.http_url)
-                return resp.status_code in [200, 404, 405]
-        except Exception:
-            return False
-
-    async def ping_socket(self, timeout: float = 2.0) -> bool:
-        """Pings the target socket endpoint to check if port is open."""
-        if not self.socket_host or not self.socket_port:
-            return False
-        try:
-            _, writer = await asyncio.wait_for(
-                asyncio.open_connection(self.socket_host, self.socket_port),
-                timeout=timeout
-            )
-            writer.close()
-            await writer.wait_closed()
-            return True
-        except Exception:
-            return False

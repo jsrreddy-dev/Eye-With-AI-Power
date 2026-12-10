@@ -1,214 +1,266 @@
-import os
-import shutil
+import asyncio
+import json
 import logging
-from typing import Dict, Any, List, Optional
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
 import psutil
-from .client import JsonRpcClient
+
+from .client import BridgeUnavailable, JsonRpcClient
 
 logger = logging.getLogger("unity_bridge")
 
-DEFAULT_UNITY_PORTS = [8080, 8090, 7890]
+DEFAULT_UNITY_PORTS = [8080, 8090, 7890, 8091, 8092, 8093, 8094, 8095]
+BRIDGE_SOURCE = Path(__file__).resolve().parent.parent / "engine_bridges" / "unity" / "EyeMCPBridge.cs"
+DISCOVERY_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "EyeWithAIPower" / "unity"
+_HUB_DIR = Path(os.environ.get("APPDATA", Path.home())) / "UnityHub"
+_VERSION_RE = re.compile(r"BridgeVersion\s*=\s*\"([^\"]+)\"")
+
+
+def bridge_version_of(path: Path) -> Optional[str]:
+    try:
+        m = _VERSION_RE.search(path.read_text(encoding="utf-8", errors="ignore"))
+        return m.group(1) if m else "1.x"
+    except OSError:
+        return None
+
+
+CURRENT_BRIDGE_VERSION = bridge_version_of(BRIDGE_SOURCE)
+
+
+def _unity_version_key(v: str):
+    nums = re.findall(r"\d+", v)
+    return tuple(int(n) for n in nums[:4])
+
 
 class UnityBridge:
-    """Manages connection, health diagnostics, tool dispatch, and setup wizard for Unity 6."""
+    """Finds Unity editors running the Eye bridge and sends them JSON-RPC tool calls."""
 
     def __init__(self, port: int = 8080):
         self.port = port
-        self.client = JsonRpcClient(http_url=f"http://localhost:{port}/mcp")
-        self.last_connected_version: Optional[str] = None
+        self.info: Optional[Dict[str, Any]] = None
 
-    def detect_unity_installation(self) -> Dict[str, Any]:
-        """Detects installed Unity versions and running processes."""
-        installed_versions = []
-        standard_paths = [
-            r"C:\Program Files\Unity\Hub\Editor",
-            r"C:\Program Files (x86)\Unity\Hub\Editor"
-        ]
-        for p in standard_paths:
-            if os.path.isdir(p):
-                for item in os.listdir(p):
-                    editor_exe = os.path.join(p, item, "Editor", "Unity.exe")
-                    if os.path.exists(editor_exe) or os.path.isdir(os.path.join(p, item)):
-                        installed_versions.append({
-                            "version": item,
-                            "path": os.path.join(p, item),
-                            "executable": editor_exe if os.path.exists(editor_exe) else None,
-                            "is_unity_6": "6000" in item or "6." in item
-                        })
+    @property
+    def client(self) -> JsonRpcClient:
+        return JsonRpcClient(http_url=f"http://127.0.0.1:{self.port}/mcp")
 
-        # Process check
-        running_unity = False
-        running_hub = False
-        process_details = []
+    # ---------- discovery ----------
 
-        for proc in psutil.process_iter(['pid', 'name', 'exe']):
+    @staticmethod
+    def discover_editors() -> List[Dict[str, Any]]:
+        """Editors that announced themselves through the bridge's discovery files."""
+        editors = []
+        if not DISCOVERY_DIR.is_dir():
+            return editors
+        for f in DISCOVERY_DIR.glob("*.json"):
             try:
-                name = (proc.info['name'] or "").lower()
-                if "unity hub" in name:
-                    running_hub = True
-                elif name == "unity.exe" or (name.startswith("unity") and not "hub" in name and not "crash" in name and not "licens" in name):
-                    running_unity = True
-                    process_details.append({
-                        "pid": proc.info['pid'],
-                        "name": proc.info['name'],
-                        "exe": proc.info['exe']
-                    })
+                data = json.loads(f.read_text(encoding="utf-8"))
+                if not psutil.pid_exists(int(data.get("pid", -1))):
+                    f.unlink(missing_ok=True)  # editor crashed without cleaning up
+                    continue
+                editors.append(data)
+            except (OSError, ValueError):
+                continue
+        return editors
+
+    @staticmethod
+    def installed_editors() -> List[Dict[str, Any]]:
+        roots = {Path(r"C:\Program Files\Unity\Hub\Editor"), Path(r"C:\Program Files (x86)\Unity\Hub\Editor")}
+        try:  # custom install location chosen in Unity Hub
+            custom = json.loads((_HUB_DIR / "secondaryInstallPath.json").read_text(encoding="utf-8"))
+            if custom:
+                roots.add(Path(custom))
+        except (OSError, ValueError):
+            pass
+        found: Dict[str, Dict[str, Any]] = {}
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for item in root.iterdir():
+                exe = item / "Editor" / "Unity.exe"
+                if exe.exists():
+                    found[item.name] = {"version": item.name, "path": str(item), "executable": str(exe)}
+        for proc in UnityBridge._editor_processes():  # editors installed outside the Hub
+            exe = Path(proc["exe"] or "")
+            version = exe.parent.parent.name if exe.name.lower() == "unity.exe" else None
+            if version and version not in found:
+                found[version] = {"version": version, "path": str(exe.parent.parent), "executable": str(exe)}
+        return sorted(found.values(), key=lambda e: _unity_version_key(e["version"]), reverse=True)
+
+    @staticmethod
+    def _editor_processes() -> List[Dict[str, Any]]:
+        procs = []
+        for proc in psutil.process_iter(["pid", "name", "exe", "cmdline"]):
+            try:
+                if (proc.info["name"] or "").lower() != "unity.exe":
+                    continue
+                cmd = proc.info["cmdline"] or []
+                lowered = [c.lower() for c in cmd]
+                if "-batchmode" in lowered or any("assetimportworker" in c for c in lowered):
+                    continue  # background import workers, not editors
+                project = None
+                if "-projectpath" in lowered:
+                    i = lowered.index("-projectpath")
+                    project = cmd[i + 1] if i + 1 < len(cmd) else None
+                procs.append({"pid": proc.info["pid"], "exe": proc.info["exe"], "project_path": project})
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
+        return procs
 
+    @staticmethod
+    def hub_projects() -> List[Dict[str, Any]]:
+        """Projects listed in Unity Hub, with whether our bridge is installed in each."""
+        try:
+            data = json.loads((_HUB_DIR / "projects-v1.json").read_text(encoding="utf-8")).get("data", {})
+        except (OSError, ValueError):
+            data = {}
+        projects = []
+        for entry in data.values():
+            path = entry.get("path")
+            if not path or not Path(path).is_dir():
+                continue
+            projects.append({
+                "title": entry.get("title") or Path(path).name,
+                "path": path,
+                "version": entry.get("version"),
+                "last_modified": entry.get("lastModified", 0),
+                **UnityBridge.bridge_status(path),
+            })
+        projects.sort(key=lambda p: p["last_modified"], reverse=True)
+        return projects
+
+    @staticmethod
+    def bridge_status(project_path: str) -> Dict[str, Any]:
+        existing = UnityBridge._find_installed_bridge(Path(project_path))
+        version = bridge_version_of(existing) if existing else None
         return {
-            "installed_versions": installed_versions,
-            "has_unity_6_installed": any(v.get("is_unity_6") for v in installed_versions),
-            "is_unity_editor_running": running_unity,
-            "is_unity_hub_running": running_hub,
-            "running_processes": process_details
+            "bridge_installed": existing is not None,
+            "bridge_version": version,
+            "bridge_outdated": existing is not None and version != CURRENT_BRIDGE_VERSION,
         }
 
-    async def check_health(self) -> Dict[str, Any]:
-        """Runs a complete diagnostic check on the Unity MCP bridge."""
-        detection = self.detect_unity_installation()
-        connected = False
-        active_port = self.port
-        project_data = None
+    @staticmethod
+    def _find_installed_bridge(project: Path) -> Optional[Path]:
+        assets = project / "Assets"
+        default = assets / "Editor" / "EyeMCPBridge.cs"
+        if default.exists():
+            return default
+        if assets.is_dir():
+            for hit in assets.rglob("EyeMCPBridge.cs"):
+                return hit
+        return None
 
-        # Check default port first, then fallbacks
-        ports_to_test = [self.port] + [p for p in DEFAULT_UNITY_PORTS if p != self.port]
-        for p in ports_to_test:
-            test_client = JsonRpcClient(http_url=f"http://localhost:{p}/")
+    def detect_unity_installation(self) -> Dict[str, Any]:
+        editors = self.installed_editors()
+        running = self._editor_processes()
+        return {
+            "installed_versions": editors,
+            "has_unity_installed": bool(editors),
+            "is_unity_editor_running": bool(running),
+            "is_unity_hub_running": any("unity hub" in (p.name() or "").lower() for p in psutil.process_iter(["name"])),
+            "running_editors": running,
+        }
+
+    # ---------- connection ----------
+
+    async def connect(self) -> bool:
+        """Probes known ports in parallel (a refused localhost connect takes ~2 s on Windows); the first in order that answers wins."""
+        candidates = [e["port"] for e in self.discover_editors() if e.get("port")] + [self.port] + DEFAULT_UNITY_PORTS
+        order = [p for p in dict.fromkeys(candidates) if p != self.port]
+
+        async def probe(port):
             try:
-                # Try pinging via HTTP GET / JSON-RPC
-                res = await test_client.call_http("ping", timeout=1.5)
-                if res:
-                    connected = True
-                    active_port = p
-                    self.port = p
-                    self.client = JsonRpcClient(http_url=f"http://localhost:{p}/mcp")
-                    project_data = res
-                    break
+                info = await JsonRpcClient(http_url=f"http://127.0.0.1:{port}/mcp").call_http("ping", timeout=3)
+                return info if isinstance(info, dict) and info.get("status") == "connected" else None
             except Exception:
-                continue
+                return None
 
+        info = await probe(self.port)  # fast path: the port that worked last time
+        if info:
+            self.info = info
+            return True
+        for port, info in zip(order, await asyncio.gather(*(probe(p) for p in order))):
+            if info:
+                self.port, self.info = port, info
+                return True
+        self.info = None
+        return False
+
+    async def call(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 45.0) -> Any:
+        try:
+            return await self.client.call_http(method, params, timeout=timeout)
+        except BridgeUnavailable:
+            # The editor may have restarted on another port after a recompile.
+            if await self.connect():
+                return await self.client.call_http(method, params, timeout=timeout)
+            raise BridgeUnavailable(
+                "Unity is not connected. Open your project in Unity and install the bridge from the Setup Wizard.")
+
+    async def check_health(self) -> Dict[str, Any]:
+        connected = await self.connect()
+        info = self.info or {}
         return {
             "connected": connected,
-            "active_port": active_port,
-            "detection": detection,
-            "project_info": project_data,
+            "active_port": self.port,
+            "project_info": info,
+            "editors": self.discover_editors(),
+            "detection": self.detect_unity_installation(),
+            "bridge_outdated": connected and info.get("bridgeVersion") != CURRENT_BRIDGE_VERSION,
             "status_message": (
-                f"Connected to Unity ({project_data.get('unityVersion', '6')}) on port {active_port}"
-                if connected else "Unity MCP Bridge disconnected"
-            )
+                f"Connected to {info.get('projectName', 'Unity')} (Unity {info.get('unityVersion', '?')}) on port {self.port}"
+                if connected else "Unity bridge not connected"
+            ),
         }
 
     async def test_bridge(self) -> Dict[str, Any]:
-        """
-        Explicitly tests the Unity MCP Bridge when requested by user without creating any objects.
-        Queries hierarchy and engine status cleanly.
-        """
         health = await self.check_health()
         if not health["connected"]:
             return {
                 "success": False,
-                "message": "Unity MCP Bridge is not reachable. Ensure Unity Editor is open and EyeMCPBridge is listening.",
-                "port": health.get("active_port", self.port),
-                "details": health
+                "message": "Unity bridge not reachable. Open the project in Unity, install the bridge, and wait for Unity to finish compiling.",
+                "details": health,
             }
-
         try:
-            # Query scene hierarchy to verify bidirectional JSON-RPC communication
-            hierarchy = await self.get_hierarchy()
-            root_count = len(hierarchy.get("rootObjects", [])) if isinstance(hierarchy, dict) else 0
-            scene_name = hierarchy.get("sceneName", "Active Scene") if isinstance(hierarchy, dict) else "Active Scene"
+            hierarchy = await self.call("Unity_GetHierarchy", {"maxDepth": 1, "includeComponents": False})
+            info = health["project_info"]
             return {
                 "success": True,
-                "message": f"Unity MCP Bridge test PASSED! Verified live communication on port {health['active_port']}.",
-                "scene": scene_name,
-                "root_objects": root_count,
-                "port": health["active_port"],
-                "project_info": health.get("project_info")
+                "message": f"Talking to '{info.get('projectName')}' in Unity {info.get('unityVersion')} on port {self.port}.",
+                "scene": hierarchy.get("sceneName") or "Untitled",
+                "root_objects": len(hierarchy.get("rootObjects", [])),
+                "port": self.port,
+                "project_info": info,
             }
         except Exception as e:
-            return {
-                "success": False,
-                "message": f"Bridge responded to handshake but query failed: {str(e)}",
-                "port": health.get("active_port", self.port),
-                "details": health
-            }
+            return {"success": False, "message": f"Bridge answered but a scene query failed: {e}", "details": health}
 
-    def export_bridge_script(self, target_project_path: str) -> Dict[str, Any]:
-        """Copies the EyeMCPBridge.cs script directly into target Unity project's Assets/Editor directory."""
-        if not os.path.isdir(target_project_path):
-            raise ValueError(f"Target directory does not exist: {target_project_path}")
+    # ---------- install ----------
 
-        # Determine target editor folder
-        assets_dir = os.path.join(target_project_path, "Assets")
-        if not os.path.isdir(assets_dir):
-            # Maybe user pointed directly inside Assets or project root
-            if os.path.basename(target_project_path).lower() == "assets":
-                editor_dir = os.path.join(target_project_path, "Editor")
-            else:
-                raise ValueError("Could not find 'Assets' folder in specified Unity project path")
-        else:
-            editor_dir = os.path.join(assets_dir, "Editor")
+    def install_bridge(self, project_path: str) -> Dict[str, Any]:
+        """Copies (or updates) EyeMCPBridge.cs into a Unity project. Unity compiles it on next focus."""
+        project = Path(project_path.strip().strip('"')).expanduser()
+        if project.name.lower() == "assets":
+            project = project.parent
+        if not (project / "Assets").is_dir() or not (project / "ProjectSettings").is_dir():
+            raise ValueError(f"'{project}' is not a Unity project (it needs Assets and ProjectSettings folders)")
+        if not BRIDGE_SOURCE.exists():
+            raise FileNotFoundError(f"Bridge source missing: {BRIDGE_SOURCE}")
 
-        os.makedirs(editor_dir, exist_ok=True)
-        target_file = os.path.join(editor_dir, "EyeMCPBridge.cs")
-
-        # Source script path
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        source_script = os.path.join(os.path.dirname(current_dir), "engine_bridges", "unity", "EyeMCPBridge.cs")
-
-        if not os.path.exists(source_script):
-            raise FileNotFoundError(f"Source bridge script not found at {source_script}")
-
-        shutil.copyfile(source_script, target_file)
+        existing = self._find_installed_bridge(project)
+        target = existing or project / "Assets" / "Editor" / "EyeMCPBridge.cs"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        previous = bridge_version_of(target) if existing else None
+        shutil.copyfile(BRIDGE_SOURCE, target)
+        action = "Updated" if existing else "Installed"
         return {
             "success": True,
-            "exported_to": target_file,
-            "message": "EyeMCPBridge.cs exported successfully. Unity will compile it automatically."
+            "exported_to": str(target),
+            "previous_version": previous,
+            "version": CURRENT_BRIDGE_VERSION,
+            "message": f"{action} the bridge in {project.name}. Switch to Unity; it compiles and connects automatically.",
         }
 
-    # Tool Dispatches
-    async def get_project_version(self) -> Dict[str, Any]:
-        return await self.client.call_http("Unity_GetProjectVersion")
-
-    async def get_hierarchy(self) -> Dict[str, Any]:
-        return await self.client.call_http("Unity_GetHierarchy")
-
-    async def create_gameobject(self, name: str, primitive_type: str = "Cube", position: Optional[List[float]] = None, rotation: Optional[List[float]] = None, scale: Optional[List[float]] = None, parent_name: Optional[str] = None) -> Dict[str, Any]:
-        params = {
-            "name": name,
-            "primitiveType": primitive_type,
-            "position": position or [0.0, 0.0, 0.0],
-            "rotation": rotation or [0.0, 0.0, 0.0],
-            "scale": scale or [1.0, 1.0, 1.0],
-            "parentName": parent_name or ""
-        }
-        return await self.client.call_http("Unity_CreateGameObject", params)
-
-    async def modify_component(self, target_name: str, component_type: str, action: str = "add", **kwargs) -> Dict[str, Any]:
-        params = {
-            "targetName": target_name,
-            "componentType": component_type,
-            "action": action,
-            **kwargs
-        }
-        return await self.client.call_http("Unity_ModifyComponent", params)
-
-    async def add_ui_element(self, element_type: str = "Text", name: Optional[str] = None, text: Optional[str] = None, position: Optional[List[float]] = None, size: Optional[List[float]] = None) -> Dict[str, Any]:
-        params = {
-            "elementType": element_type,
-            "name": name or element_type,
-            "text": text or "",
-            "position": position or [0.0, 0.0],
-            "size": size or [160.0, 40.0]
-        }
-        return await self.client.call_http("Unity_AddUIElement", params)
-
-    async def read_console_logs(self) -> Dict[str, Any]:
-        return await self.client.call_http("Unity_ReadConsoleLogs")
-
-    async def capture_active_view(self) -> Dict[str, Any]:
-        return await self.client.call_http("Unity_CaptureActiveView")
-
-    async def set_play_mode(self, play: bool) -> Dict[str, Any]:
-        return await self.client.call_http("Unity_SetPlayMode", {"play": play})
+    export_bridge_script = install_bridge  # name used by older UI code
