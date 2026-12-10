@@ -45,8 +45,10 @@ TOOLS: List[Dict[str, Any]] = [
      "description": "Every serialized property of every component on one GameObject.",
      "input_schema": _s({"target": TARGET}, ["target"])},
     {"name": "Unity_CreateGameObject", "engine": "unity", "mutates": True,
-     "description": "Create a GameObject: a primitive (Cube, Sphere, Capsule, Cylinder, Plane, Quad) or an Empty.",
+     "description": ("Create a GameObject: a primitive (Cube, Sphere, Capsule, Cylinder, Plane, Quad), an Empty, "
+                     "or an instance of a model/prefab asset in the project (asset)."),
      "input_schema": _s({"name": _str("Name"),
+                         "asset": _str("Project path of a model or prefab to place instead of a primitive, e.g. Assets/Models/Chair.fbx"),
                          "primitiveType": _str("Shape", ["Cube", "Sphere", "Capsule", "Cylinder", "Plane", "Quad", "Empty"]),
                          "position": VEC3, "rotation": {**VEC3, "description": "Euler angles in degrees"},
                          "scale": VEC3, "parent": _str("Parent object name or path"), "color": COLOR})},
@@ -179,6 +181,15 @@ TOOLS: List[Dict[str, Any]] = [
          "title": _str("Short step title"),
          "status": _str("Step status", ["pending", "in_progress", "done", "failed", "skipped"])}, ["title", "status"])}},
         ["steps"])},
+    {"name": "eye_blender_to_unity", "engine": "eye", "needs": ("unity", "blender"), "mutates": True,
+     "description": ("Send Blender objects to the open Unity project in one step: exports FBX with Unity's axes into "
+                     "the project's Assets, imports it, and (place=true) puts it in the scene. Returns the asset path."),
+     "input_schema": _s({"name": _str("Asset file name without extension, e.g. Chair"),
+                         "objects": {"type": "array", "items": {"type": "string"}, "description": "Blender object names (default: selection)"},
+                         "folder": _str("Folder inside Assets (default Models/FromBlender)"),
+                         "place": {"type": "boolean", "description": "Also put it in the Unity scene (default true)"},
+                         "position": VEC3},
+                        ["name"])},
     {"name": "eye_list_windows", "engine": "eye", "mutates": False,
      "description": "Titles of the open desktop windows (any app). Use with eye_look_at_window.", "input_schema": _s({})},
     {"name": "eye_look_at_window", "engine": "eye", "mutates": False, "image": True,
@@ -196,6 +207,8 @@ def available_tools(unity: bool, blender: bool, allow_code: bool) -> List[Dict[s
         if t["engine"] == "unity" and not unity:
             continue
         if t["engine"] == "blender" and not blender:
+            continue
+        if "unity" in t.get("needs", ()) and not unity or "blender" in t.get("needs", ()) and not blender:
             continue
         if t.get("code") and not allow_code:
             continue

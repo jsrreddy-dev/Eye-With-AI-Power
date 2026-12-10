@@ -162,3 +162,33 @@ def test_gemini_json_string_objects_are_decoded(monkeypatch):
     unity = FakeEngine()
     run(AgenticPlanner(unity, FakeEngine(connected=False)))
     assert ("Unity_ModifyComponent", {"target": "A", "componentType": "Rigidbody", "properties": {"mass": 2}}) in unity.calls
+
+
+def test_blender_to_unity_exports_into_assets_imports_and_places(monkeypatch):
+    unity, blender = FakeEngine(), FakeEngine()
+
+    async def unity_call(method, params=None, timeout=45):
+        unity.calls.append((method, params))
+        if method == "Unity_GetProjectVersion":
+            return {"projectPath": "C:/Proj"}
+        return {"success": True, "name": "Chair", "path": "Chair"}
+    unity.call = unity_call
+    agent = AgenticPlanner(unity, blender)
+    out = asyncio.run(agent._blender_to_unity({"name": "Ch/air", "objects": ["Chair"], "position": [1, 0, 0]}))
+    assert out["asset"] == "Assets/Models/FromBlender/Ch_air.fbx"
+    method, export = blender.calls[0]
+    assert method == "blender_export_asset" and export["objects"] == ["Chair"]
+    assert export["filepath"].replace("\\", "/") == "C:/Proj/Assets/Models/FromBlender/Ch_air.fbx"
+    names = [m for m, _ in unity.calls]
+    assert names == ["Unity_GetProjectVersion", "Unity_RefreshAssets", "Unity_CreateGameObject"]
+    assert unity.calls[-1][1] == {"asset": out["asset"], "name": "Ch_air", "position": [1, 0, 0]}
+    with pytest.raises(ValueError):
+        asyncio.run(agent._blender_to_unity({"name": "x", "folder": "../outside"}))
+    out = asyncio.run(agent._blender_to_unity({"name": r"a\b", "folder": "Assets/Props", "place": False}))
+    assert out["asset"] == "Assets/Props/a_b.fbx" and unity.calls[-1][0] == "Unity_RefreshAssets"
+
+
+def test_handoff_tool_needs_both_engines():
+    from backend.agent.tools import available_tools
+    has = lambda u, b: "eye_blender_to_unity" in [t["name"] for t in available_tools(u, b, False)]
+    assert has(True, True) and not has(True, False) and not has(False, True)

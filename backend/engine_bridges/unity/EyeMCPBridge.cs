@@ -27,7 +27,7 @@ namespace EyeWithAIPower
     [InitializeOnLoad]
     public class EyeMCPBridge : EditorWindow
     {
-        public const string BridgeVersion = "2.0.0";
+        public const string BridgeVersion = "2.1.0";
 
         static EyeMCPBridge()
         {
@@ -776,9 +776,19 @@ namespace EyeWithAIPower
         private static object CreateGameObject(Dictionary<string, object> p)
         {
             string kind = Str(p, "primitiveType") ?? Str(p, "primitive") ?? "Empty";
+            string assetPath = Str(p, "asset");
             GameObject go;
             PrimitiveType pt;
-            if (kind.Equals("Empty", StringComparison.OrdinalIgnoreCase) || kind.Equals("None", StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(assetPath))
+            {
+                // A model or prefab from the project, e.g. an FBX exported from Blender.
+                var source = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
+                if (source == null)
+                    throw new BridgeException("No model or prefab at '" + assetPath + "'. Use a path like Assets/Models/Chair.fbx and call Unity_RefreshAssets after adding files.");
+                go = (GameObject)PrefabUtility.InstantiatePrefab(source);
+                kind = source.name;
+            }
+            else if (kind.Equals("Empty", StringComparison.OrdinalIgnoreCase) || kind.Equals("None", StringComparison.OrdinalIgnoreCase))
                 go = new GameObject();
             else if (Enum.TryParse(kind, true, out pt))
                 go = GameObject.CreatePrimitive(pt);

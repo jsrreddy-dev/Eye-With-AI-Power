@@ -3,6 +3,8 @@
 Every tool result is real. A disconnected engine or a failed call comes back to the model as an error it can
 react to, and the run report says what failed."""
 import asyncio
+import re
+import os
 import json
 import logging
 import time
@@ -106,6 +108,9 @@ class AgenticPlanner:
                            f"render pipeline {unity_info.get('renderPipeline')}). Tools start with Unity_.")
         if blender_info:
             engines.append(f"- Blender {blender_info.get('blender_version')} (file {blender_info.get('file')}). Tools start with blender_.")
+        if unity_info and blender_info:
+            engines.append("- Both are open: to move a model from Blender into Unity use eye_blender_to_unity "
+                           "(one call exports, imports and places it).")
         if not engines:
             engines.append("- No engine is connected. You can still look at windows with eye_look_at_window. If the goal "
                            "needs Unity or Blender, say what the user should open and stop.")
@@ -255,6 +260,32 @@ class AgenticPlanner:
             images = []
         return {"id": call["id"], "name": name, "content": content, "is_error": is_error, "images": images}
 
+    async def _blender_to_unity(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        name = re.sub(r'[<>:"/\\|?*]+', "_", str(args.get("name") or "FromBlender")).strip() or "FromBlender"
+        folder = str(args.get("folder") or "Models/FromBlender").replace("\\", "/").strip("/")
+        if folder.lower().startswith("assets/"):
+            folder = folder[7:]
+        if ".." in folder.split("/"):
+            raise ValueError("folder must stay inside Assets")
+        project = (await self.unity.call("Unity_GetProjectVersion", {})).get("projectPath")
+        if not project:
+            raise ValueError("Unity didn't report its project folder")
+        asset = f"Assets/{folder}/{name}.fbx" if folder else f"Assets/{name}.fbx"
+        export = {"filepath": os.path.join(project, *asset.split("/")), "format": "fbx"}
+        if args.get("objects"):
+            export["objects"] = args["objects"]
+        exported = await self.blender.call("blender_export_asset", export)
+        await self.unity.call("Unity_RefreshAssets", {})
+        result = {"success": True, "asset": asset, "message": f"{exported.get('message', 'Exported')}; imported as {asset}"}
+        if args.get("place", True):
+            create = {"asset": asset, "name": name}
+            if args.get("position") is not None:
+                create["position"] = args["position"]
+            placed = await self.unity.call("Unity_CreateGameObject", create)
+            result["message"] += f"; placed '{placed.get('name', name)}' in the scene"
+            result["path"] = placed.get("path")
+        return result
+
     async def _dispatch(self, spec: Dict[str, Any], args: Dict[str, Any]) -> Any:
         name = spec["name"]
         if spec["engine"] == "unity":
@@ -271,6 +302,8 @@ class AgenticPlanner:
             self._notify("PLAN_UPDATED", {"steps": self.steps})
             artifact_generator.write_checklist(self.current_goal, self.steps)
             return {"success": True, "message": "Checklist shown to the user."}
+        if name == "eye_blender_to_unity":
+            return await self._blender_to_unity(args)
         if name == "eye_list_windows":
             wins = await asyncio.to_thread(capture_engine.get_open_windows)
             return {"windows": [{"title": w["title"], "app": w["process"], "minimized": w["minimized"]} for w in wins]}
