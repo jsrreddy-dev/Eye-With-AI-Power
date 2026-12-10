@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 import logging
 import os
 import re
@@ -231,14 +232,24 @@ class BlenderBridge:
                 return await self.client.call_socket(method, params, timeout=timeout)
             raise BridgeUnavailable("Blender is not connected. Open Blender after installing the bridge from the Setup Wizard.")
 
+    def _cached_detection(self) -> Dict[str, Any]:
+        """Install scans touch the disk and every process; health is polled often, so reuse them briefly."""
+        now = time.monotonic()
+        if getattr(self, "_detect_cache", None) is None or now - self._detect_cache[0] > 20:
+            self._detect_cache = (now, self.detect_blender_installation())
+        return self._detect_cache[1]
+
     async def check_health(self) -> Dict[str, Any]:
-        connected = await self.connect()
+        # Nothing to probe if the app isn't running and nothing announced itself (saves a slow refused connect).
+        connected = await self.connect() if (self._processes() or self.discover_instances()) else False
+        if not connected:
+            self.info = None
         info = self.info or {}
         return {
             "connected": connected,
             "port": self.port,
             "blender_info": info or None,
-            "detection": self.detect_blender_installation(),
+            "detection": self._cached_detection(),
             "addon_outdated": connected and info.get("bridge_version") != CURRENT_ADDON_VERSION,
             "status_message": (f"Connected to Blender {info.get('blender_version', '')} on port {self.port}"
                                if connected else "Blender bridge not connected"),

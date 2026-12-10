@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 import logging
 import os
 import re
@@ -199,15 +200,25 @@ class UnityBridge:
             raise BridgeUnavailable(
                 "Unity is not connected. Open your project in Unity and install the bridge from the Setup Wizard.")
 
+    def _cached_detection(self) -> Dict[str, Any]:
+        """Install scans touch the disk and every process; health is polled often, so reuse them briefly."""
+        now = time.monotonic()
+        if getattr(self, "_detect_cache", None) is None or now - self._detect_cache[0] > 20:
+            self._detect_cache = (now, self.detect_unity_installation())
+        return self._detect_cache[1]
+
     async def check_health(self) -> Dict[str, Any]:
-        connected = await self.connect()
+        # Nothing to probe if the app isn't running and nothing announced itself (saves a slow refused connect).
+        connected = await self.connect() if (self._editor_processes() or self.discover_editors()) else False
+        if not connected:
+            self.info = None
         info = self.info or {}
         return {
             "connected": connected,
             "active_port": self.port,
             "project_info": info,
             "editors": self.discover_editors(),
-            "detection": self.detect_unity_installation(),
+            "detection": self._cached_detection(),
             "bridge_outdated": connected and info.get("bridgeVersion") != CURRENT_BRIDGE_VERSION,
             "status_message": (
                 f"Connected to {info.get('projectName', 'Unity')} (Unity {info.get('unityVersion', '?')}) on port {self.port}"

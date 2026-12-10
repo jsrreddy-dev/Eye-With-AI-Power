@@ -40,6 +40,19 @@ class ProviderError(RuntimeError):
     pass
 
 
+def _error_text(resp: httpx.Response) -> str:
+    """The human part of an API error body: OpenAI, Gemini and Anthropic all nest it under error.message."""
+    try:
+        data = resp.json()
+        err = data.get("error", data) if isinstance(data, dict) else data
+        msg = err.get("message") if isinstance(err, dict) else err
+        if msg:
+            return _short(msg)
+    except ValueError:
+        pass
+    return _short(resp.text)
+
+
 def _short(text: str, n: int = 300) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= n else text[:n] + "…"
@@ -151,7 +164,7 @@ async def _openai_complete(p: Dict[str, Any], system: str, messages: List[Dict[s
             raise ProviderError(f"Can't reach {p['base_url']}. Is {p.get('name', 'the server')} running?") from e
     if resp.status_code != 200:
         hint = " (this model may not support tool calling; pick another)" if "tool" in resp.text.lower() else ""
-        raise ProviderError(f"{p.get('name')} returned HTTP {resp.status_code}: {_short(resp.text)}{hint}")
+        raise ProviderError(f"{p.get('name')}: {_error_text(resp)} (HTTP {resp.status_code}){hint}")
     data = resp.json()
     choice = (data.get("choices") or [{}])[0]
     msg = choice.get("message") or {}
@@ -223,7 +236,7 @@ async def _gemini_complete(p: Dict[str, Any], system: str, messages: List[Dict[s
     async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10)) as client:
         resp = await client.post(url, headers={"x-goog-api-key": p["api_key"]}, json=body)
     if resp.status_code != 200:
-        raise ProviderError(f"Gemini returned HTTP {resp.status_code}: {_short(resp.text)}")
+        raise ProviderError(f"Gemini: {_error_text(resp)} (HTTP {resp.status_code})")
     data = resp.json()
     cand = (data.get("candidates") or [{}])[0]
     parts = (cand.get("content") or {}).get("parts") or []
@@ -361,7 +374,7 @@ class ProviderManager:
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
             reason = "the API key was rejected" if code in (401, 403) else f"HTTP {code}"
-            return {"success": False, "message": f"{p.get('name')}: {reason}. {_short(e.response.text, 160)}"}
+            return {"success": False, "message": f"{p.get('name')}: {reason}. {_error_text(e.response)}"}
         except httpx.HTTPError as e:
             return {"success": False, "message": f"Can't reach {p.get('base_url')}: {type(e).__name__}. "
                                                  + ("Is it running?" if p.get("is_local") else "Check your connection.")}

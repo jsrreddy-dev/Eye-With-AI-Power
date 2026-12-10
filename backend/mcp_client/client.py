@@ -10,6 +10,8 @@ logger = logging.getLogger("mcp_client")
 
 # Screenshots come back as base64 inside one JSON line; asyncio's default 64 KiB line limit is far too small.
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+# Loopback connects succeed in microseconds; a refused one takes ~1-2 s on Windows unless we give up sooner.
+CONNECT_TIMEOUT = 0.6
 
 
 class BridgeError(RuntimeError):
@@ -45,7 +47,7 @@ class JsonRpcClient:
         if not self.http_url:
             raise ValueError("HTTP URL not configured")
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=1.5)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT)) as client:
                 resp = await client.post(self.http_url, json=self._payload(method, params))
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
             raise BridgeUnavailable(f"Nothing is listening at {self.http_url}") from e
@@ -60,7 +62,7 @@ class JsonRpcClient:
             raise ValueError("Socket host/port not configured")
         try:
             reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(self.socket_host, self.socket_port, limit=MAX_MESSAGE_BYTES), timeout=1.5)
+                asyncio.open_connection(self.socket_host, self.socket_port, limit=MAX_MESSAGE_BYTES), timeout=CONNECT_TIMEOUT)
         except (OSError, asyncio.TimeoutError) as e:
             raise BridgeUnavailable(f"Nothing is listening on {self.socket_host}:{self.socket_port}") from e
         try:
