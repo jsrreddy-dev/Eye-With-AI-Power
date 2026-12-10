@@ -103,3 +103,15 @@ def test_unity_install_copies_bridge(client, tmp_path):
     installed.rename(moved)
     r = client.post("/api/wizard/unity/install", json={"project_path": str(tmp_path / "Assets")})
     assert r.json()["exported_to"] == str(moved) and not installed.exists()
+
+
+def test_run_request_validates_images():
+    from pydantic import ValidationError
+    from backend.main import AgentGoalRequest
+    ok = AgentGoalRequest(goal="x", images=[{"mime": "image/png", "data": "iVBORw0KGgo="}])
+    assert ok.images[0].mime == "image/png"
+    for bad in ({"mime": "text/html", "data": "iVBORw0KGgo="}, {"mime": "image/png", "data": "not base64!!"}):
+        with pytest.raises(ValidationError):
+            AgentGoalRequest(goal="x", images=[bad])
+    with pytest.raises(ValidationError):
+        AgentGoalRequest(goal="x", images=[{"mime": "image/png", "data": "iVBORw0KGgo="}] * 5)

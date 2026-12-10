@@ -1,6 +1,27 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArrowUp, Check, Circle, LoaderCircle, Square, X } from 'lucide-react'
+import { AlertTriangle, ArrowUp, Check, Circle, ImagePlus, LoaderCircle, Square, X } from 'lucide-react'
 import { toolEngine, toolLabel } from '../api'
+
+const MAX_IMAGES = 4
+const MAX_SIDE = 1568 // larger images are downscaled by the AI providers anyway
+
+/** A reference image as {mime, data}: re-encoded to JPEG and capped at MAX_SIDE so requests stay small. */
+async function toAttachment(file) {
+  try {
+    const bitmap = await createImageBitmap(file)
+    const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(bitmap.width * scale)
+    canvas.height = Math.round(bitmap.height * scale)
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#fff' // transparent areas would turn black in JPEG
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    return { mime: 'image/jpeg', data: canvas.toDataURL('image/jpeg', 0.88).split(',')[1] }
+  } catch {
+    return null // not a decodable image
+  }
+}
 
 const SUGGESTIONS = {
   unity: [
@@ -80,6 +101,15 @@ function Run({ run, onImage, onOpenSettings }) {
   return (
     <article className="run">
       <h2 className="run-goal">{run.goal}</h2>
+      {run.images?.length > 0 && (
+        <div className="attachments">
+          {run.images.map((img, i) => (
+            <button key={i} className="attachment" onClick={() => onImage(img)} aria-label={`Show reference image ${i + 1}`}>
+              <img src={`data:${img.mime};base64,${img.data}`} alt="" />
+            </button>
+          ))}
+        </div>
+      )}
       <Plan steps={run.plan} />
       <ul className="steps">
         {run.items.map((item) => item.kind === 'text'
@@ -117,6 +147,9 @@ function Run({ run, onImage, onOpenSettings }) {
 
 export default function Conversation({ agent, health, onOpenSetup, onOpenSettings, onImage }) {
   const [draft, setDraft] = useState('')
+  const [attachments, setAttachments] = useState([])
+  const [dragging, setDragging] = useState(false)
+  const fileRef = useRef(null)
   const endRef = useRef(null)
   const inputRef = useRef(null)
   const { runs, running } = agent
@@ -138,8 +171,17 @@ export default function Conversation({ agent, health, onOpenSetup, onOpenSetting
   const submit = (text = draft) => {
     const goal = text.trim()
     if (!goal || running) return
-    agent.start(goal)
+    agent.start(goal, attachments)
     setDraft('')
+    setAttachments([])
+  }
+
+  const addFiles = async (files) => {
+    const images = [...files].filter((f) => f.type.startsWith('image/'))
+    if (!images.length) return false
+    const ready = await Promise.all(images.slice(0, MAX_IMAGES).map(toAttachment))
+    setAttachments((a) => [...a, ...ready.filter(Boolean)].slice(0, MAX_IMAGES))
+    return true
   }
 
   const suggestions = [
@@ -171,8 +213,23 @@ export default function Conversation({ agent, health, onOpenSetup, onOpenSetting
         <div ref={endRef} />
       </div>
 
-      <form className="composer" onSubmit={(e) => { e.preventDefault(); submit() }}>
+      <form className={`composer ${dragging ? 'dragging' : ''}`} onSubmit={(e) => { e.preventDefault(); submit() }}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true) } }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false) }}
+        onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files) }}>
+        {attachments.length > 0 && (
+          <div className="attachments composer-attachments">
+            {attachments.map((img, i) => (
+              <span key={i} className="attachment">
+                <img src={`data:${img.mime};base64,${img.data}`} alt={`Reference image ${i + 1}`} />
+                <button type="button" className="icon remove" onClick={() => setAttachments((a) => a.filter((_, j) => j !== i))}
+                  aria-label={`Remove reference image ${i + 1}`}><X size={12} /></button>
+              </span>
+            ))}
+          </div>
+        )}
         <textarea
+          onPaste={(e) => { if ([...e.clipboardData.files].some((f) => f.type.startsWith('image/'))) { e.preventDefault(); addFiles(e.clipboardData.files) } }}
           ref={inputRef}
           rows={1}
           value={draft}
@@ -181,9 +238,15 @@ export default function Conversation({ agent, health, onOpenSetup, onOpenSetting
           placeholder={running ? 'Working on it…' : runs.length ? 'Ask for a change or something new' : 'Describe what you want'}
           aria-label="Goal for the agent"
         />
+        <div className="composer-actions">
+          <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden
+            onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
+          <button type="button" className="icon" onClick={() => fileRef.current.click()} disabled={running || attachments.length >= MAX_IMAGES}
+            aria-label="Attach a reference image" title="Attach a reference image (or paste or drop one)"><ImagePlus size={18} /></button>
         {running
           ? <button type="button" className="send stop" onClick={agent.stop} aria-label="Stop"><Square size={16} /></button>
           : <button type="submit" className="send" disabled={!draft.trim()} aria-label="Run"><ArrowUp size={18} /></button>}
+        </div>
         <div className="composer-foot">
           {provider && !provider.ready
             ? <button type="button" className="link warn" onClick={onOpenSettings}>{provider.name} needs an API key. Add it in Settings.</button>

@@ -82,12 +82,12 @@ class AgenticPlanner:
 
     # ---------- control ----------
 
-    def start(self, goal: str) -> bool:
+    def start(self, goal: str, images: Optional[List[Dict[str, str]]] = None) -> bool:
         """Starts a run in the background. False if one is already running."""
         if self.is_running:
             return False
         self.is_running = True  # set before the task runs so a double click can't start two
-        self._task = asyncio.get_running_loop().create_task(self.run_loop(goal, _claimed=True))
+        self._task = asyncio.get_running_loop().create_task(self.run_loop(goal, _claimed=True, images=images))
         return True
 
     def stop(self):
@@ -132,7 +132,7 @@ class AgenticPlanner:
             "- Finish with two or three plain sentences: what you did and anything the user should check. Be honest about failures.",
         ])
 
-    async def run_loop(self, goal: str, _claimed: bool = False) -> Dict[str, Any]:
+    async def run_loop(self, goal: str, _claimed: bool = False, images: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
         if self.is_running and not _claimed:
             return {"success": False, "message": "The agent is already running"}
         self.is_running = True
@@ -162,7 +162,9 @@ class AgenticPlanner:
                                          bool(cfg.get("allow_code_execution")))
             earlier = "".join(f"- {h['goal']} → {h['summary']}\n" for h in self.history[-HISTORY_KEEP:])
             user_text = (f"Earlier in this session:\n{earlier}\n" if earlier else "") + f"Goal: {goal}"
-            messages: List[Dict[str, Any]] = [{"role": "user", "text": user_text, "images": []}]
+            if images:
+                user_text += f"\n\nThe user attached {len(images)} reference image(s)."
+            messages: List[Dict[str, Any]] = [{"role": "user", "text": user_text, "images": list(images or [])}]
 
             max_turns = max(1, int(cfg.get("max_steps", 25)))
             for turn in range(max_turns):

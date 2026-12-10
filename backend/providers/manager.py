@@ -9,6 +9,7 @@ Each adapter converts it to its own wire format and returns
 "raw" lets an adapter replay its own turns exactly (Claude thinking blocks, Gemini thought signatures)."""
 import json
 import logging
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -313,7 +314,30 @@ ADAPTERS = {"anthropic": _anthropic_complete, "openai_compatible": _openai_compl
             "gemini": _gemini_complete, "offline": _offline_complete}
 
 
+_IMAGE_REFUSAL = re.compile(r"image|multimodal|vision", re.I)
+_IMAGE_NOTE = "[An image was attached here, but this model can't read images.]"
+
+
+def _has_images(messages: List[Dict[str, Any]]) -> bool:
+    return any(m.get("images") or any(r.get("images") for r in m.get("results", [])) for m in messages)
+
+
+def _without_images(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out = []
+    for m in messages:
+        if m.get("images"):
+            m = {**m, "images": [], "text": f"{m.get('text', '')}\n{_IMAGE_NOTE}"}
+        if any(r.get("images") for r in m.get("results", [])):
+            m = {**m, "results": [{**r, "images": [], "content": f"{r.get('content', '')}\n{_IMAGE_NOTE}"}
+                                  if r.get("images") else r for r in m["results"]]}
+        out.append(m)
+    return out
+
+
 class ProviderManager:
+    def __init__(self):
+        self._text_only: set = set()  # (provider, model) pairs that refused images this session
+
     def active(self) -> Dict[str, Any]:
         return settings_manager.active_provider()
 
@@ -325,7 +349,18 @@ class ProviderManager:
         adapter = ADAPTERS.get(p.get("type"))
         if adapter is None:
             raise ProviderError(f"Unknown provider type '{p.get('type')}'")
-        return await adapter(p, system, messages, tools)
+        key = (p.get("id") or p.get("name"), p.get("model"))
+        if key in self._text_only:
+            messages = _without_images(messages)
+        try:
+            return await adapter(p, system, messages, tools)
+        except ProviderError as e:
+            # Text-only models (e.g. many local ones) reject screenshots; carry on without them.
+            if key in self._text_only or not _has_images(messages) or not _IMAGE_REFUSAL.search(str(e)):
+                raise
+            logger.info("%s can't read images; continuing without them", key)
+            self._text_only.add(key)
+            return await adapter(p, system, _without_images(messages), tools)
 
     async def list_models(self, provider_id: str) -> List[Dict[str, str]]:
         """Models the provider offers, live when possible; a short built-in list otherwise."""

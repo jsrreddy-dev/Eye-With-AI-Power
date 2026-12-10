@@ -1,12 +1,14 @@
 import asyncio
+import base64
+import binascii
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .agent.artifacts import artifact_generator
 from .agent.planner import AgenticPlanner
@@ -383,13 +385,28 @@ def get_watcher_events():
 
 # ------------------------------------------------------------------ agent
 
+class GoalImage(BaseModel):
+    mime: Literal["image/png", "image/jpeg", "image/webp", "image/gif"]
+    data: str = Field(min_length=8, max_length=8_000_000)  # base64, ~6 MB image
+
+    @field_validator("data")
+    @classmethod
+    def _base64(cls, v: str) -> str:
+        try:
+            base64.b64decode(v, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("image data must be base64")
+        return v
+
+
 class AgentGoalRequest(BaseModel):
     goal: str = Field(min_length=1, max_length=4000)
+    images: List[GoalImage] = Field(default_factory=list, max_length=4)
 
 
 @app.post("/api/agent/run")
 async def run_agent(req: AgentGoalRequest):
-    if not agent_planner.start(req.goal.strip()):
+    if not agent_planner.start(req.goal.strip(), [i.model_dump() for i in req.images]):
         raise HTTPException(409, "The agent is already working on something. Stop it first.")
     return {"success": True, "goal": req.goal}
 

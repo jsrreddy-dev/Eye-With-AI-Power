@@ -182,3 +182,31 @@ def test_offline_planner_only_uses_available_tools():
 def test_missing_key_is_a_clear_error():
     with pytest.raises(pm.ProviderError, match="needs an API key"):
         asyncio.run(pm.provider_manager.complete("s", [], [], {"name": "X", "type": "anthropic", "needs_key": True, "api_key": ""}))
+
+
+def test_text_only_model_retries_without_images(monkeypatch):
+    import asyncio
+    from backend.providers import manager as m
+    calls = []
+
+    async def fake(p, system, messages, tools):
+        calls.append(messages)
+        if m._has_images(messages):
+            raise m.ProviderError("Ollama (local): model does not support multimodal requests (HTTP 400)")
+        return {"text": "ok", "tool_calls": []}
+    monkeypatch.setitem(m.ADAPTERS, "openai_compatible", fake)
+    pm = m.ProviderManager()
+    p = {"id": "ollama", "type": "openai_compatible", "model": "qwen3:14b", "needs_key": False}
+    msgs = [{"role": "user", "text": "hi", "images": [{"mime": "image/png", "data": "AA=="}]},
+            {"role": "tool", "results": [{"id": "1", "name": "t", "content": "shot", "images": [{"mime": "image/png", "data": "AA=="}]}]}]
+    assert asyncio.run(pm.complete("s", msgs, [], p))["text"] == "ok"
+    assert len(calls) == 2 and not m._has_images(calls[1])
+    assert "can't read images" in calls[1][0]["text"] and "can't read images" in calls[1][1]["results"][0]["content"]
+    asyncio.run(pm.complete("s", msgs, [], p))  # remembered: no failing first attempt
+    assert len(calls) == 3
+
+    async def other_error(p, system, messages, tools):
+        raise m.ProviderError("rate limited (HTTP 429)")
+    monkeypatch.setitem(m.ADAPTERS, "openai_compatible", other_error)
+    with pytest.raises(m.ProviderError):
+        asyncio.run(m.ProviderManager().complete("s", msgs, [], p))

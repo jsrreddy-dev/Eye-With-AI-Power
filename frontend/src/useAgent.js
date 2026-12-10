@@ -15,7 +15,8 @@ export function useAgent() {
 
   useEffect(() => {
     // Screenshots are large; keep only the text when saving.
-    const slim = runs.slice(-KEEP).map((r) => ({ ...r, items: r.items.map((i) => (i.image ? { ...i, image: null, hadImage: true } : i)) }))
+    const slim = runs.slice(-KEEP).map((r) => ({ ...r, images: undefined,
+      items: r.items.map((i) => (i.image ? { ...i, image: null, hadImage: true } : i)) }))
     try { localStorage.setItem(STORE, JSON.stringify(slim)) } catch { /* storage full: not critical */ }
   }, [runs])
 
@@ -80,10 +81,10 @@ export function useAgent() {
 
   const [connected] = useSocket('/ws/agent', onEvent)
 
-  const start = async (goal) => {
-    setRuns((rs) => [...rs, newRun(goal, 'starting')])
+  const start = async (goal, images = []) => {
+    setRuns((rs) => [...rs, { ...newRun(goal, 'starting'), images }])
     try {
-      await api('/api/agent/run', { method: 'POST', body: { goal } })
+      await api('/api/agent/run', { method: 'POST', body: { goal, images } })
     } catch (err) {
       updateLast((r) => ({ ...r, status: 'error', result: { outcome: 'error', summary: err.message } }))
     }

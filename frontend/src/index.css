@@ -155,6 +155,14 @@ input:focus, select:focus, textarea:focus { border-color: var(--z); outline: non
 .send { width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: 50%; background: var(--z); border-color: var(--z); color: #0d1b2e; align-self: end; }
 .send:hover:not(:disabled) { background: #6eaef8; }
 .send.stop { background: var(--raise); border-color: var(--x); color: var(--x); }
+.composer.dragging textarea { border-color: var(--z); border-style: dashed; }
+.composer-actions { display: flex; gap: 4px; align-items: end; }
+.composer-actions .icon { height: 40px; }
+.attachments { display: flex; gap: 8px; flex-wrap: wrap; margin: -4px 0 14px; }
+.composer-attachments { grid-column: 1 / -1; margin: 0; }
+.attachment { position: relative; padding: 0; border-radius: var(--radius-s); overflow: hidden; display: block; background: var(--well); }
+.attachment img { display: block; height: 64px; max-width: 120px; object-fit: cover; }
+.attachment .remove { position: absolute; top: 2px; right: 2px; padding: 2px; background: rgb(0 0 0 / .65); color: var(--text); border-radius: 50%; }
 .composer-foot { grid-column: 1 / -1; display: flex; gap: 14px; font-size: 12.5px; color: var(--muted); }
 
 /* ---------- the eye ---------- */

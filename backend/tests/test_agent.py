@@ -192,3 +192,14 @@ def test_handoff_tool_needs_both_engines():
     from backend.agent.tools import available_tools
     has = lambda u, b: "eye_blender_to_unity" in [t["name"] for t in available_tools(u, b, False)]
     assert has(True, True) and not has(True, False) and not has(False, True)
+
+
+def test_attached_images_reach_the_model(monkeypatch):
+    seen = []
+    monkeypatch.setattr(planner_mod.provider_manager, "complete", scripted([("Looks like a chair.", [])], seen))
+    agent = AgenticPlanner(FakeEngine(), FakeEngine(connected=False))
+    img = {"mime": "image/png", "data": "iVBORw0KGgo="}
+    result = asyncio.run(agent.run_loop("build this", images=[img]))
+    assert result["success"]
+    first = seen[0]["messages"][0]
+    assert first["images"] == [img] and "1 reference image" in first["text"]
