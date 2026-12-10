@@ -25,3 +25,6 @@ Desktop.ini
 
 # Artifact temp files
 *.tmp
+
+# Local settings (stores API keys)
+config/providers.json
