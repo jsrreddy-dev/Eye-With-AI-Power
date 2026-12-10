@@ -12,6 +12,7 @@ It runs on your PC. The app only accepts connections from this computer, and you
 - **Live view of any window.** Watch Unity, Blender or any other app, and drag over an area to focus on it. Console errors, Play mode changes and large visual changes are logged as they happen. The agent can also look at any window on its own.
 - **Reference images.** Paste, drop or attach up to 4 images (concept art, a screenshot) with your request.
 - **Any AI.** Anthropic Claude, Google Gemini, OpenAI, OpenRouter, NVIDIA NIM, or local models through Ollama or LM Studio. There is also an offline planner that needs no AI. Models that can't read images keep working: screenshots are dropped for them automatically. If Claude declines a request, it retries on a fallback Claude model.
+- **Undo a whole request in Unity** with one button, and **Try again** on requests that failed. **Fix these errors** hands any Unity console errors back to the agent. Press Esc to stop a request.
 - **A report for every run.** Each request produces a summary, a checklist, and a log of every action with its arguments and results.
 
 ## Supported versions
