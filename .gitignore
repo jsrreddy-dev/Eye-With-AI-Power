@@ -28,3 +28,12 @@ Desktop.ini
 
 # Local settings (stores API keys)
 config/providers.json
+
+# IDE state
+.vs/
+
+# Agent run reports (generated)
+artifacts/
+
+# Test scratch
+.pytest_cache/
