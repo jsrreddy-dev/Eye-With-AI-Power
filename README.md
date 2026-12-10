@@ -1,134 +1,75 @@
-# 👁️ Eye With AI Power
-### Desktop Orchestrator for Unity 6 & Blender
+# Eye With AI Power
 
-**Eye With AI Power** is a next-generation desktop orchestrator that connects Unity 6 and Blender to multi-provider AI agents through an autonomous **"See -> Reason -> MCP Execute -> Verify"** real-time feedback loop.
+Tell it what you want in plain words ("a ground plane and a red ball that falls onto it") and an AI agent builds it in your open **Unity** project or **Blender** file. It checks its own work with screenshots and the Unity console, and then tells you what it did.
 
----
+It runs on your PC. The app only accepts connections from this computer, and your keys stay in a local file.
 
-## 🌟 Key Features
+## What it does
 
-1. **In-Engine Health Check & Setup Wizard (First-Run Experience)**:
-   - Auto-detects installed Unity 6000.3+ editors and running processes.
-   - Pings Unity MCP Bridge ports (8080, 8090, 7890).
-   - **1-Click Auto-Installer**: Exports `EyeMCPBridge.cs` directly into any Unity project's `Assets/Editor/` folder with zero external dependencies.
-   - Native Unity 6 MCP relay guidance and UPM Git package alternatives.
-   - Live handshake verification ping with latency metrics.
+- **Builds in Unity and Blender.** It can create and arrange objects, set up physics, lights, materials and UI, open and save scenes, and model, modify and export meshes in Blender. With your permission it can also write C# scripts and Blender Python.
+- **Moves models from Blender to Unity in one step.** It exports with Unity's axes and scale, imports the file, and places it in the scene.
+- **Checks its work.** It captures the Scene view or the Blender viewport, reads new Unity console errors, and reports anything it broke.
+- **Live view of any window.** Watch Unity, Blender or any other app, and drag over an area to focus on it. Console errors, Play mode changes and large visual changes are logged as they happen. The agent can also look at any window on its own.
+- **Reference images.** Paste, drop or attach up to 4 images (concept art, a screenshot) with your request.
+- **Any AI.** Anthropic Claude, Google Gemini, OpenAI, OpenRouter, NVIDIA NIM, or local models through Ollama or LM Studio. There is also an offline planner that needs no AI. Models that can't read images keep working: screenshots are dropped for them automatically. If Claude declines a request, it retries on a fallback Claude model.
+- **A report for every run.** Each request produces a summary, a checklist, and a log of every action with its arguments and results.
 
-2. **Multi-Model API & Key Manager**:
-   - Secure local storage for 6 top AI providers:
-     - **OpenCode Zen / Free Tiers** (Built-in deterministic orchestrator)
-     - **NVIDIA NIM** (Nemotron 340B & Llama 3.1 via `https://integrate.api.nvidia.com/v1`)
-     - **Google Gemini** (Gemini 2.5/3 Pro & Flash via Google AI Studio API)
-     - **Meta Llama / Local Endpoints** (Ollama at `http://localhost:11434/v1` or vLLM)
-     - **OpenAI** (GPT-4o, GPT-4o-mini, o3-mini)
-     - **Anthropic** (Claude 3.7 Sonnet, Claude 3.5 Haiku)
-   - Real-time "Test Connection" button for each provider measuring live round-trip latency.
+## Supported versions
 
-3. **The Local Watcher ("The Eye")**:
-   - **Start / Stop Capture Control (Zero CPU Mode)**: Capture does not run continuously in the background. Users can toggle capture on/off with a single click in the UI or Header badge (`▶ Start Capture` / `⏸ Stop Capture`). When paused, CPU usage is 0%.
-   - **Application & Window Capture**:
-     - Automatically scans and lists open application windows (Unity Editor, Blender, etc.).
-     - Captures only the target window area, dynamically tracking window movement or resizing.
-     - Optional fallback to full desktop displays.
-   - **Passive Event Detection**:
-     - 1-2 FPS downscaled perceptual diff tracking when active.
-     - Unity Play Mode state detection.
-     - Console Red-Alert error detection (detects status bar / console error bursts).
-     - Auto-generates cropped visual event cards on the live timeline.
-   - **Directed Query Mode**:
-     - Agent commands custom watch rules on coordinate bounding boxes `[x, y, w, h]`.
-     - Interactive drag-to-select ROI bounding box tool on live stream.
+| App | Versions |
+|---|---|
+| Unity | 2019.4 and newer, including Unity 6 (tested on 6000.7 and 6000.3) |
+| Blender | 2.80 and newer, including 4.x and 5.x and the Microsoft Store version (tested on 4.5 and 5.3) |
+| Any other app | Watch only, through the live view |
 
-4. **Agentic Planner & Executor ("The Brain & Hands")**:
-   - Breaks high-level user requests into atomic MCP tool calls.
-   - Dispatches in-engine Unity tools:
-     - `Unity_GetHierarchy`: Inspects full active scene tree.
-     - `Unity_CreateGameObject`: Spawns geometry with transform coordinates.
-     - `Unity_ModifyComponent`: Configures Rigidbody, BoxCollider, Light, etc.
-     - `Unity_AddUIElement`: Adds Canvas, Text, Button, Image, Slider.
-     - `Unity_ReadConsoleLogs`: Fetches real-time Unity editor console logs.
-     - `Unity_CaptureActiveView`: Captures active Scene View to PNG.
-   - Dispatches Blender tools:
-     - `blender_create_primitive`, `blender_modify_mesh`, `blender_center_pivot`, `blender_set_material`, `blender_export_asset` (FBX/glTF to Unity).
-   - **Visual Verification & Self-Correction**: Checks resulting viewport and console logs; if errors or mismatches occur, applies self-correcting actions automatically.
+Windows 10 or 11 is required: window capture uses Windows APIs.
 
-5. **Verifiable Antigravity Artifacts**:
-   - Generates and persists:
-     - `task_checklist.md`: Action breakdown with status pills.
-     - `execution_log.md`: Detailed tool execution traces with arguments and JSON results.
-     - `visual_verification.md`: Perceptual visual diff and console health report.
+## Start
 
----
+You need Python 3.10+ and Node.js 18+ (Node.js is only used to build the UI on first run).
 
-## 🚀 Quick Start
+Double-click **`start.bat`**, or run:
 
-### 1. Requirements
-- Python 3.10+
-- Node.js 18+ (for frontend development)
-- Unity 6 (6000.3+) or Blender (3.0+)
-
-### 2. Launching the Application
-On Windows, simply double-click:
-```cmd
-start.bat
-```
-
-Or via terminal:
-```bash
-# 1. Install backend requirements
+```powershell
 pip install -r requirements.txt
-
-# 2. Start the Desktop Orchestrator
 python run_desktop.py
 ```
-This starts the backend on `http://127.0.0.1:8000` and automatically opens the Cyberpunk Studio interface in your browser.
 
----
+The app opens in its own window. If WebView2 is unavailable, it opens in your browser instead; you can also force the browser with `python run_desktop.py --browser`. On first run the UI is built automatically. If port 8000 is busy, the app picks the next free port.
 
-## 🛠️ In-Engine Setup
+## Connect your apps
 
-### Unity 6 Bridge Setup
-1. In the Eye With AI Power interface, click **Setup Wizard** in the top header.
-2. Under **1-Click Auto-Installer**, enter your Unity project path and click **Install Bridge**.
-3. Unity will compile `EyeMCPBridge.cs` in `Assets/Editor/` and open an in-engine server on `http://localhost:8080/mcp`.
-4. Click **Verify Connection** to confirm a green handshake!
+The setup screen opens the first time you start the app. You can reopen it later with the plug icon.
 
-### Blender Addon Setup
-1. In the Setup Wizard, switch to the **Blender MCP Addon** tab.
-2. Click **Export Addon** to save `eye_blender_addon.py`.
-3. In Blender, go to *Edit > Preferences > Add-ons > Install*, select `eye_blender_addon.py`, and enable it.
-4. The bridge automatically listens on socket `127.0.0.1:9876`.
+1. **Choose the AI.** Pick a provider, paste its key, choose a model, and press **Save and test**. For a free local option, install [Ollama](https://ollama.com), run `ollama pull qwen3:14b`, and pick *Ollama (local)*. Use a vision model such as `qwen3-vl` if you want it to see screenshots.
+2. **Connect Unity.** Press **Install** next to your project. The app lists projects from Unity Hub, and you can also type a folder path. This adds one editor script, `Assets/Editor/EyeMCPBridge.cs`. Switch to Unity: it compiles for a few seconds and then connects by itself. Remove the file to uninstall.
+3. **Connect Blender.** Press **Install the add-on**. It installs a startup script for every Blender version found, and your preferences are not changed. Restart Blender once if it was already open. The add-on also adds an *Eye AI* tab to the 3D view sidebar.
 
----
+## Settings
 
-## 📁 Repository Structure
+- **Let the agent write code** is off by default. When on, the agent can create C# scripts and run Python in Blender, with your user's permissions.
+- **Send screenshots to the AI** lets the agent check its work visually.
+- **Most steps per request** limits how many actions one request can take (25 by default).
+- **Live view settings:** frame rate, how much of the view must change to log a change, and which Unity events to show.
 
+Settings and keys are saved in `config/providers.json`. Set `EYE_CONFIG_DIR` to keep them somewhere else. Keys can also come from the `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` and `NVIDIA_API_KEY` environment variables.
+
+## Development
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest                       # backend tests, no engines needed
+cd frontend; npm install; npm run dev  # UI with hot reload on :5173 (run the backend too)
 ```
-Eye-With-AI-Power/
-├── backend/
-│   ├── main.py                  # FastAPI server & WebSocket dispatchers
-│   ├── config.py                # Provider & Watcher settings manager
-│   ├── watcher/
-│   │   ├── capture.py           # mss screen capture engine
-│   │   ├── detector.py          # Perceptual diffing & red-alert console detector
-│   │   └── rules.py             # Directed ROI watch rule manager
-│   ├── mcp_client/
-│   │   ├── client.py            # Universal JSON-RPC 2.0 client
-│   │   ├── unity_bridge.py      # Unity 6 bridge connector & 1-click installer
-│   │   └── blender_bridge.py    # Blender socket bridge connector
-│   ├── providers/
-│   │   └── manager.py           # Multi-provider client (Gemini, NIM, Ollama, etc.)
-│   ├── agent/
-│   │   ├── planner.py           # Autonomous See-Reason-Execute-Verify loop
-│   │   └── artifacts.py         # Antigravity markdown artifact generator
-│   └── engine_bridges/
-│       ├── unity/EyeMCPBridge.cs
-│       └── blender/eye_blender_addon.py
-├── frontend/
-│   ├── src/                     # React + Vanilla CSS glassmorphic studio UI
-│   ├── dist/                    # Compiled production assets
-│   └── vite.config.js
-├── run_desktop.py               # Application launcher
-├── start.bat                    # Windows 1-click starter
-└── requirements.txt
+
+`backend/tests/blender_live_check.py` exercises every Blender tool inside a real Blender:
+
+```powershell
+blender -b --factory-startup --python backend/tests/blender_live_check.py
 ```
+
+See [CLAUDE.md](CLAUDE.md) for the architecture.
+
+## License
+
+MIT

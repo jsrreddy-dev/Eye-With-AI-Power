@@ -2,6 +2,9 @@ import { useState } from 'react'
 import { api } from '../api'
 import ProviderForm from './ProviderForm'
 
+// Keep a saved value that isn't one of the presets selectable.
+const withCurrent = (presets, v) => (presets.includes(v) ? presets : [...presets, v].sort((a, b) => a - b))
+
 export default function SettingsPanel({ settings, onSettingsChanged, onClearConversation, running }) {
   const [error, setError] = useState(null)
   if (!settings) return <p className="muted">Loading…</p>
@@ -47,13 +50,13 @@ export default function SettingsPanel({ settings, onSettingsChanged, onClearConv
         <label className="field inline">
           <span>Frames per second</span>
           <select value={watcher.fps} onChange={(e) => save('watcher', { fps: Number(e.target.value) })}>
-            {[0.5, 1, 2, 5, 10].map((f) => <option key={f} value={f}>{f}</option>)}
+            {withCurrent([0.5, 1, 2, 5, 10], watcher.fps).map((f) => <option key={f} value={f}>{f}</option>)}
           </select>
         </label>
         <label className="field inline">
           <span>Report a change when this much of the view changes</span>
           <select value={watcher.diff_threshold} onChange={(e) => save('watcher', { diff_threshold: Number(e.target.value) })}>
-            {[1, 2, 4, 8, 15].map((f) => <option key={f} value={f}>{f}%</option>)}
+            {withCurrent([1, 2, 4, 8, 15], watcher.diff_threshold).map((f) => <option key={f} value={f}>{f}%</option>)}
           </select>
         </label>
         <label className="check">
