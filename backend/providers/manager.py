@@ -1,438 +1,434 @@
-import time
+"""AI provider adapters with native tool calling.
+
+The agent keeps one provider-neutral transcript:
+  {"role": "user", "text": str, "images": [{"mime": str, "data": base64}]}
+  {"role": "assistant", "text": str, "tool_calls": [{"id", "name", "args"}], "raw": <provider-native turn>, "provider": id}
+  {"role": "tool", "results": [{"id", "name", "content": str, "is_error": bool, "images": [...]}]}
+Each adapter converts it to its own wire format and returns
+  {"text", "tool_calls", "raw", "stop", "model"}.
+"raw" lets an adapter replay its own turns exactly (Claude thinking blocks, Gemini thought signatures)."""
 import json
 import logging
-from typing import Dict, Any, List, Optional
+import re
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+
 import httpx
+
 from ..config import settings_manager
 
 logger = logging.getLogger("provider_manager")
 
-# Standard default model rosters for fast fallback
-DEFAULT_MODEL_ROSTERS = {
-    "gemini": [
-        {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash (Fast & Balanced)"},
-        {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro (Deep Reasoning)"},
-        {"id": "gemini-2.0-flash", "name": "Gemini 2.0 Flash"},
-        {"id": "gemini-1.5-pro", "name": "Gemini 1.5 Pro"},
-        {"id": "gemini-1.5-flash", "name": "Gemini 1.5 Flash"}
-    ],
-    "openai": [
-        {"id": "gpt-4o", "name": "GPT-4o (Omni)"},
-        {"id": "gpt-4o-mini", "name": "GPT-4o Mini (Fast)"},
-        {"id": "o3-mini", "name": "o3-mini (High Reasoning)"},
-        {"id": "o1-preview", "name": "o1 Preview"},
-        {"id": "gpt-4-turbo", "name": "GPT-4 Turbo"}
-    ],
-    "nvidia_nim": [
-        {"id": "nvidia/nemotron-4-340b-instruct", "name": "Nemotron-4 340B Instruct"},
-        {"id": "meta/llama-3.1-70b-instruct", "name": "Llama 3.1 70B Instruct"},
-        {"id": "meta/llama-3.3-70b-instruct", "name": "Llama 3.3 70B Instruct"},
-        {"id": "mistralai/mixtral-8x22b-instruct-v0.1", "name": "Mixtral 8x22B Instruct"},
-        {"id": "deepseek-ai/deepseek-r1", "name": "DeepSeek R1 (NIM)"}
-    ],
-    "anthropic": [
-        {"id": "claude-3-7-sonnet-20250219", "name": "Claude 3.7 Sonnet (Hybrid Reasoning)"},
-        {"id": "claude-3-5-sonnet-20241022", "name": "Claude 3.5 Sonnet"},
-        {"id": "claude-3-5-haiku-20241022", "name": "Claude 3.5 Haiku (Ultra Fast)"},
-        {"id": "claude-3-opus-20240229", "name": "Claude 3 Opus"}
-    ],
-    "ollama": [
-        {"id": "llama3.2:latest", "name": "Llama 3.2 (Local)"},
-        {"id": "deepseek-r1:latest", "name": "DeepSeek R1 (Local)"},
-        {"id": "qwen2.5-coder:latest", "name": "Qwen 2.5 Coder (Local)"},
-        {"id": "mistral:latest", "name": "Mistral (Local)"}
-    ],
-    "opencode": [
-        {"id": "zen-free-orchestrator", "name": "Zen Free Orchestrator (Built-in)"},
-        {"id": "deepseek-coder-v2-free", "name": "DeepSeek Coder V2 (Free Community)"},
-        {"id": "llama-3.3-70b-free", "name": "Llama 3.3 70B (Free Community)"},
-        {"id": "qwen-2.5-72b-free", "name": "Qwen 2.5 72B (Free Community)"}
-    ]
+MAX_TOKENS = 16000
+# Models that accept server-side refusal fallbacks (`fallbacks="default"`).
+CLAUDE_FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
+CLAUDE_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+FALLBACK_ROSTERS = {
+    "anthropic": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
+    "gemini": ["gemini-2.5-pro", "gemini-2.5-flash"],
+    "openai": ["gpt-4o", "gpt-4o-mini"],
+    "openrouter": ["openrouter/auto"],
+    "nvidia_nim": ["meta/llama-3.3-70b-instruct"],
+    "offline": ["keyword-planner"],
 }
+# Listing endpoints return embeddings, speech, image models etc.; these can't drive the agent.
+_NOT_CHAT = ("embed", "tts", "whisper", "dall-e", "image", "audio", "moderation", "transcribe", "realtime", "aqa", "imagen", "veo")
+
+
+class ProviderError(RuntimeError):
+    pass
+
+
+def _error_text(resp: httpx.Response) -> str:
+    """The human part of an API error body: OpenAI, Gemini and Anthropic all nest it under error.message."""
+    try:
+        data = resp.json()
+        err = data.get("error", data) if isinstance(data, dict) else data
+        msg = err.get("message") if isinstance(err, dict) else err
+        if msg:
+            return _short(msg)
+    except ValueError:
+        pass
+    return _short(resp.text)
+
+
+def _short(text: str, n: int = 300) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:n] + "…"
+
+
+# ------------------------------------------------------------------ Anthropic (official SDK)
+
+def _claude_echoable(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """After a mid-output refusal fallback, model-internal blocks before the last `fallback` block must not be echoed."""
+    last = max((i for i, b in enumerate(blocks) if b.get("type") == "fallback"), default=-1)
+    if last < 0:
+        return blocks
+    keep_before = {"text", "fallback"}
+    return [b for i, b in enumerate(blocks) if i >= last or b.get("type") in keep_before]
+
+
+async def _anthropic_complete(p: Dict[str, Any], system: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]):
+    from anthropic import AsyncAnthropic
+
+    client = AsyncAnthropic(api_key=p["api_key"], base_url=p.get("base_url") or None, max_retries=3)
+    wire = []
+    for m in messages:
+        if m["role"] == "user":
+            content = [{"type": "text", "text": m["text"]}] + [
+                {"type": "image", "source": {"type": "base64", "media_type": i["mime"], "data": i["data"]}} for i in m.get("images", [])]
+            wire.append({"role": "user", "content": content})
+        elif m["role"] == "assistant":
+            if m.get("provider") == "anthropic" and m.get("raw"):
+                wire.append({"role": "assistant", "content": m["raw"]})
+            else:
+                content = ([{"type": "text", "text": m["text"]}] if m.get("text") else []) + [
+                    {"type": "tool_use", "id": c["id"], "name": c["name"], "input": c["args"]} for c in m.get("tool_calls", [])]
+                wire.append({"role": "assistant", "content": content or [{"type": "text", "text": "(no output)"}]})
+        else:  # all results of one turn go back in a single user message
+            content = []
+            for r in m["results"]:
+                inner = [{"type": "text", "text": r["content"]}] + [
+                    {"type": "image", "source": {"type": "base64", "media_type": i["mime"], "data": i["data"]}} for i in r.get("images", [])]
+                content.append({"type": "tool_result", "tool_use_id": r["id"], "content": inner, "is_error": r["is_error"]})
+            wire.append({"role": "user", "content": content})
+
+    kwargs = dict(model=p["model"], max_tokens=MAX_TOKENS, system=system, messages=wire,
+                  tools=[{"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]} for t in tools],
+                  cache_control={"type": "ephemeral"})  # the transcript grows each turn; cache the shared prefix
+    if p["model"] in CLAUDE_FALLBACK_MODELS:
+        stream_ctx = client.beta.messages.stream(betas=[CLAUDE_FALLBACK_BETA], fallbacks="default", **kwargs)
+    else:
+        stream_ctx = client.messages.stream(**kwargs)
+    async with stream_ctx as stream:
+        msg = await stream.get_final_message()
+
+    if msg.stop_reason == "refusal":
+        details = getattr(msg, "stop_details", None)
+        raise ProviderError(f"Claude declined this request{': ' + details.explanation if details and getattr(details, 'explanation', None) else ''}")
+    raw = _claude_echoable([b.model_dump(mode="json", exclude_none=True, by_alias=True) for b in msg.content])
+    text = "\n".join(b["text"] for b in raw if b.get("type") == "text").strip()
+    calls = [{"id": b["id"], "name": b["name"], "args": b.get("input") or {}} for b in raw if b.get("type") == "tool_use"]
+    return {"text": text, "tool_calls": calls, "raw": raw, "stop": msg.stop_reason, "model": msg.model}
+
+
+# ------------------------------------------------------------------ OpenAI-compatible (OpenAI, OpenRouter, NIM, Ollama, LM Studio)
+
+def _oa_headers(p: Dict[str, Any]) -> Dict[str, str]:
+    h = {"Content-Type": "application/json"}
+    if p.get("api_key"):
+        h["Authorization"] = f"Bearer {p['api_key']}"
+    return h
+
+
+async def _openai_complete(p: Dict[str, Any], system: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]):
+    if not p.get("base_url"):
+        raise ProviderError(f"{p.get('name', 'This provider')} has no base URL. Set it in Settings.")
+    if not p.get("model"):
+        raise ProviderError(f"Pick a model for {p.get('name', 'this provider')} in Settings.")
+
+    def img_part(i):
+        return {"type": "image_url", "image_url": {"url": f"data:{i['mime']};base64,{i['data']}"}}
+
+    wire = [{"role": "system", "content": system}]
+    for m in messages:
+        if m["role"] == "user":
+            wire.append({"role": "user", "content": [{"type": "text", "text": m["text"]}] + [img_part(i) for i in m.get("images", [])]
+                         if m.get("images") else m["text"]})
+        elif m["role"] == "assistant":
+            msg = {"role": "assistant", "content": m.get("text") or None}
+            if m.get("tool_calls"):
+                msg["tool_calls"] = [{"id": c["id"], "type": "function",
+                                      "function": {"name": c["name"], "arguments": json.dumps(c["args"])}} for c in m["tool_calls"]]
+            wire.append(msg)
+        else:
+            images = []
+            for r in m["results"]:
+                wire.append({"role": "tool", "tool_call_id": r["id"],
+                             "content": ("ERROR: " if r["is_error"] else "") + r["content"]})
+                images += r.get("images", [])
+            if images:  # tool messages can't carry images in this API
+                wire.append({"role": "user", "content": [{"type": "text", "text": "Screenshots returned by the tools above:"}]
+                             + [img_part(i) for i in images]})
+
+    body = {"model": p["model"], "messages": wire}
+    if tools:
+        body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                           "parameters": t["input_schema"]}} for t in tools]
+        body["tool_choice"] = "auto"
+    async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10)) as client:
+        try:
+            resp = await client.post(p["base_url"].rstrip("/") + "/chat/completions", headers=_oa_headers(p), json=body)
+        except httpx.ConnectError as e:
+            raise ProviderError(f"Can't reach {p['base_url']}. Is {p.get('name', 'the server')} running?") from e
+    if resp.status_code != 200:
+        hint = " (this model may not support tool calling; pick another)" if "tool" in resp.text.lower() else ""
+        raise ProviderError(f"{p.get('name')}: {_error_text(resp)} (HTTP {resp.status_code}){hint}")
+    data = resp.json()
+    choice = (data.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    calls = []
+    for c in msg.get("tool_calls") or []:
+        fn = c.get("function") or {}
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except ValueError:
+            args = {"__invalid_json__": fn.get("arguments")}
+        calls.append({"id": c.get("id") or f"call_{uuid.uuid4().hex[:8]}", "name": fn.get("name"), "args": args})
+    return {"text": (msg.get("content") or "").strip(), "tool_calls": calls, "raw": None,
+            "stop": choice.get("finish_reason"), "model": data.get("model", p["model"])}
+
+
+# ------------------------------------------------------------------ Google Gemini
+
+def _gemini_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """Gemini rejects objects without properties; free-form objects become JSON strings (decoded before dispatch)."""
+    if schema.get("type") == "object" and not schema.get("properties"):
+        return {"type": "string", "description": (schema.get("description", "") + " (a JSON object)").strip()}
+    out = {k: v for k, v in schema.items() if k not in ("properties", "items")}
+    if "properties" in schema:
+        out["properties"] = {k: _gemini_schema(v) for k, v in schema["properties"].items()}
+        if not out.get("required"):
+            out.pop("required", None)
+    if "items" in schema:
+        out["items"] = _gemini_schema(schema["items"])
+    return out
+
+
+async def _gemini_complete(p: Dict[str, Any], system: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]):
+    def img(i):
+        return {"inlineData": {"mimeType": i["mime"], "data": i["data"]}}
+
+    contents = []
+    for m in messages:
+        if m["role"] == "user":
+            contents.append({"role": "user", "parts": [{"text": m["text"]}] + [img(i) for i in m.get("images", [])]})
+        elif m["role"] == "assistant":
+            if m.get("provider") == "gemini" and m.get("raw"):
+                contents.append({"role": "model", "parts": m["raw"]})  # keeps thought signatures
+            else:
+                parts = ([{"text": m["text"]}] if m.get("text") else []) + [
+                    {"functionCall": {"name": c["name"], "args": c["args"]}} for c in m.get("tool_calls", [])]
+                contents.append({"role": "model", "parts": parts or [{"text": "(no output)"}]})
+        else:
+            parts = []
+            for r in m["results"]:
+                try:
+                    payload = json.loads(r["content"])
+                except ValueError:
+                    payload = r["content"]
+                key = "error" if r["is_error"] else "result"
+                parts.append({"functionResponse": {"name": r["name"], "response": {key: payload}}})
+                parts += [img(i) for i in r.get("images", [])]
+            contents.append({"role": "user", "parts": parts})
+
+    decls = []
+    for t in tools:
+        d = {"name": t["name"], "description": t["description"]}
+        if t["input_schema"].get("properties"):
+            d["parameters"] = _gemini_schema(t["input_schema"])
+        decls.append(d)
+    body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": contents}
+    if decls:
+        body["tools"] = [{"functionDeclarations": decls}]
+    url = f"{p['base_url'].rstrip('/')}/models/{p['model']}:generateContent"
+    async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10)) as client:
+        resp = await client.post(url, headers={"x-goog-api-key": p["api_key"]}, json=body)
+    if resp.status_code != 200:
+        raise ProviderError(f"Gemini: {_error_text(resp)} (HTTP {resp.status_code})")
+    data = resp.json()
+    cand = (data.get("candidates") or [{}])[0]
+    parts = (cand.get("content") or {}).get("parts") or []
+    if not parts and cand.get("finishReason") not in (None, "STOP"):
+        raise ProviderError(f"Gemini stopped without answering ({cand.get('finishReason')})")
+    text = "\n".join(x["text"] for x in parts if "text" in x and not x.get("thought")).strip()
+    calls = [{"id": f"g{i}_{uuid.uuid4().hex[:6]}", "name": x["functionCall"]["name"], "args": x["functionCall"].get("args") or {}}
+             for i, x in enumerate(parts) if "functionCall" in x]
+    return {"text": text, "tool_calls": calls, "raw": parts, "stop": cand.get("finishReason"), "model": p["model"]}
+
+
+# ------------------------------------------------------------------ Offline keyword planner (no AI)
+
+def _offline_plan(goal: str, tool_names: List[str]) -> List[Dict[str, Any]]:
+    """A fixed recipe from keywords, for trying the app without an AI provider."""
+    low = goal.lower()
+    has = set(tool_names)
+    calls: List[Dict[str, Any]] = []
+
+    def add(tool, **args):
+        if tool in has:
+            calls.append({"id": f"off_{len(calls)}", "name": tool, "args": args})
+
+    physics = any(w in low for w in ("physic", "rigid", "gravity", "fall"))
+    if any(w in low for w in ("blender", "mesh", "monkey", "suzanne", "model")) and "blender_create_primitive" in has:
+        kind = "monkey" if ("monkey" in low or "suzanne" in low) else "cube" if "cube" in low else "sphere"
+        add("blender_create_primitive", primitive_type=kind, name=f"Eye_{kind.title()}")
+        add("blender_modify_mesh", name=f"Eye_{kind.title()}", action="smooth")
+        add("blender_set_material", name=f"Eye_{kind.title()}", color=[0.1, 0.6, 1.0], metallic=0.6, roughness=0.3)
+        add("blender_render_viewport")
+        return calls
+    if "Unity_GetHierarchy" not in has:
+        return calls
+    add("Unity_GetHierarchy", maxDepth=2, includeComponents=False)
+    if any(w in low for w in ("floor", "ground", "terrain", "plane", "platform")):
+        add("Unity_CreateGameObject", name="Ground", primitiveType="Plane", scale=[3, 1, 3], color=[0.3, 0.5, 0.3])
+    for shape in ("sphere", "cube", "capsule", "cylinder"):
+        if shape in low or (shape == "cube" and "box" in low):
+            name = shape.title()
+            add("Unity_CreateGameObject", name=name, primitiveType=name, position=[0, 2, 0])
+            if physics:
+                add("Unity_ModifyComponent", target=name, componentType="Rigidbody", properties={"useGravity": True})
+    if any(w in low for w in ("light", "lamp", "sun")):
+        add("Unity_CreateGameObject", name="Key Light", primitiveType="Empty", position=[0, 4, 0])
+        add("Unity_ModifyComponent", target="Key Light", componentType="Light", properties={"intensity": 2, "type": "Point"})
+    if any(w in low for w in ("button", "menu", "ui", "hud", "text")):
+        label = "START" if "start" in low else "PLAY" if "play" in low else "Hello"
+        add("Unity_AddUIElement", elementType="Button" if ("button" in low or "menu" in low) else "Text", name=f"{label} UI", text=label)
+    if len(calls) == 1:
+        add("Unity_CreateGameObject", name="New Object", primitiveType="Cube", position=[0, 1, 0])
+    add("Unity_ReadConsoleLogs", errorsOnly=True, limit=10)
+    add("Unity_CaptureActiveView", view="scene", maxSize=640)
+    return calls
+
+
+async def _offline_complete(p, system, messages, tools):
+    if not any(m["role"] == "assistant" for m in messages):
+        goal = next((m["text"] for m in reversed(messages) if m["role"] == "user"), "")
+        goal = goal.split("Goal:", 1)[-1].strip()
+        calls = _offline_plan(goal, [t["name"] for t in tools])
+        if not calls:
+            return {"text": "The offline planner needs Unity or Blender connected and only understands simple requests "
+                            "(cube, sphere, ground, light, button, monkey). Add an AI provider in Settings for anything else.",
+                    "tool_calls": [], "raw": None, "stop": "end_turn", "model": "keyword-planner"}
+        return {"text": f"Offline planner: {len(calls)} steps from keywords.", "tool_calls": calls, "raw": None,
+                "stop": "tool_use", "model": "keyword-planner"}
+    failures = sum(1 for m in messages if m["role"] == "tool" for r in m["results"] if r["is_error"])
+    text = "Done." if not failures else f"Finished with {failures} failed step(s); see the log."
+    return {"text": text + " (Offline planner: connect an AI provider for real reasoning.)", "tool_calls": [], "raw": None,
+            "stop": "end_turn", "model": "keyword-planner"}
+
+
+ADAPTERS = {"anthropic": _anthropic_complete, "openai_compatible": _openai_complete,
+            "gemini": _gemini_complete, "offline": _offline_complete}
+
+
+_IMAGE_REFUSAL = re.compile(r"image|multimodal|vision", re.I)
+_IMAGE_NOTE = "[An image was attached here, but this model can't read images.]"
+
+
+def _has_images(messages: List[Dict[str, Any]]) -> bool:
+    return any(m.get("images") or any(r.get("images") for r in m.get("results", [])) for m in messages)
+
+
+def _without_images(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out = []
+    for m in messages:
+        if m.get("images"):
+            m = {**m, "images": [], "text": f"{m.get('text', '')}\n{_IMAGE_NOTE}"}
+        if any(r.get("images") for r in m.get("results", [])):
+            m = {**m, "results": [{**r, "images": [], "content": f"{r.get('content', '')}\n{_IMAGE_NOTE}"}
+                                  if r.get("images") else r for r in m["results"]]}
+        out.append(m)
+    return out
+
 
 class ProviderManager:
-    """Multi-model provider manager handling dynamic model discovery, latency testing, and orchestration."""
+    def __init__(self):
+        self._text_only: set = set()  # (provider, model) pairs that refused images this session
 
-    async def list_models(self, provider_id: str, api_key: Optional[str] = None) -> List[Dict[str, Any]]:
-        """
-        Dynamically discovers all available models from the provider's API.
-        Similar to OpenCode, takes the API key, queries the provider, and returns available models.
-        """
-        providers = settings_manager.settings.get("providers", {})
-        p = providers.get(provider_id, {})
-        key = api_key if api_key is not None else p.get("api_key", "")
-        base_url = p.get("base_url", "")
-        p_type = p.get("type", "openai_compatible")
+    def active(self) -> Dict[str, Any]:
+        return settings_manager.active_provider()
 
-        defaults = DEFAULT_MODEL_ROSTERS.get(provider_id, [])
-
+    async def complete(self, system: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
+                       provider: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        p = provider or self.active()
+        if p.get("needs_key") and not p.get("api_key"):
+            raise ProviderError(f"{p.get('name')} needs an API key. Add it in Settings (or pick the Offline planner).")
+        adapter = ADAPTERS.get(p.get("type"))
+        if adapter is None:
+            raise ProviderError(f"Unknown provider type '{p.get('type')}'")
+        key = (p.get("id") or p.get("name"), p.get("model"))
+        if key in self._text_only:
+            messages = _without_images(messages)
         try:
-            if provider_id == "gemini":
-                if not key:
-                    return defaults
-                url = f"{base_url}/models?key={key}"
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    resp = await client.get(url)
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        discovered = []
-                        for m in data.get("models", []):
-                            methods = m.get("supportedGenerationMethods", [])
-                            if "generateContent" in methods:
-                                raw_name = m.get("name", "")
-                                clean_id = raw_name.replace("models/", "")
-                                display = m.get("displayName", clean_id)
-                                discovered.append({"id": clean_id, "name": display})
-                        return discovered or defaults
+            return await adapter(p, system, messages, tools)
+        except ProviderError as e:
+            # Text-only models (e.g. many local ones) reject screenshots; carry on without them.
+            if key in self._text_only or not _has_images(messages) or not _IMAGE_REFUSAL.search(str(e)):
+                raise
+            logger.info("%s can't read images; continuing without them", key)
+            self._text_only.add(key)
+            return await adapter(p, system, _without_images(messages), tools)
 
-            elif provider_id == "openai":
-                if not key:
-                    return defaults
-                headers = {"Authorization": f"Bearer {key}"}
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    resp = await client.get(f"{base_url.rstrip('/')}/models", headers=headers)
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        discovered = []
-                        for m in data.get("data", []):
-                            mid = m.get("id", "")
-                            # Filter for useful chat models
-                            if any(k in mid.lower() for k in ["gpt-4", "o1", "o3", "gpt-3.5"]):
-                                discovered.append({"id": mid, "name": mid})
-                        # Sort with latest models first
-                        discovered.sort(key=lambda x: ("4o" not in x["id"], "o3" not in x["id"], x["id"]))
-                        return discovered or defaults
-
-            elif provider_id == "nvidia_nim":
-                if not key:
-                    return defaults
-                headers = {"Authorization": f"Bearer {key}"}
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    resp = await client.get(f"{base_url.rstrip('/')}/models", headers=headers)
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        discovered = []
-                        for m in data.get("data", []):
-                            mid = m.get("id", "")
-                            discovered.append({"id": mid, "name": mid})
-                        return discovered or defaults
-
-            elif provider_id == "ollama":
-                async with httpx.AsyncClient(timeout=3.0) as client:
-                    resp = await client.get("http://localhost:11434/api/tags")
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        discovered = []
-                        for m in data.get("models", []):
-                            mname = m.get("name", "")
-                            discovered.append({"id": mname, "name": f"{mname} (Local)"})
-                        return discovered or defaults
-
+    async def list_models(self, provider_id: str) -> List[Dict[str, str]]:
+        """Models the provider offers, live when possible; a short built-in list otherwise."""
+        p = settings_manager.settings["providers"].get(provider_id, {})
+        try:
+            ids = await self._fetch_model_ids(p)
         except Exception as e:
-            logger.info(f"Could not dynamically query models for {provider_id} ({e}), returning curated roster.")
+            logger.info("Model listing failed for %s: %s", provider_id, e)
+            ids = []
+        ids = [i for i in ids if not any(x in i.lower() for x in _NOT_CHAT)] or FALLBACK_ROSTERS.get(provider_id, [])
+        if p.get("model") and p["model"] not in ids:
+            ids = [p["model"]] + ids
+        return [{"id": i, "name": i} for i in ids]
 
-        return defaults
+    async def _fetch_model_ids(self, p: Dict[str, Any]) -> List[str]:
+        kind = p.get("type")
+        if kind == "offline" or (p.get("needs_key") and not p.get("api_key")):
+            return []
+        async with httpx.AsyncClient(timeout=8) as client:
+            if kind == "anthropic":
+                resp = await client.get(p["base_url"].rstrip("/") + "/v1/models?limit=100",
+                                        headers={"x-api-key": p["api_key"], "anthropic-version": "2023-06-01"})
+                resp.raise_for_status()
+                return [m["id"] for m in resp.json().get("data", [])]
+            if kind == "gemini":
+                resp = await client.get(p["base_url"].rstrip("/") + "/models?pageSize=200", headers={"x-goog-api-key": p["api_key"]})
+                resp.raise_for_status()
+                return [m["name"].replace("models/", "") for m in resp.json().get("models", [])
+                        if "generateContent" in m.get("supportedGenerationMethods", [])]
+            resp = await client.get(p["base_url"].rstrip("/") + "/models", headers=_oa_headers(p))
+            resp.raise_for_status()
+            return sorted(m["id"] for m in resp.json().get("data", []))
 
     async def test_connection(self, provider_id: str) -> Dict[str, Any]:
-        """Probes the provider endpoint with a lightweight ping and returns latency in ms."""
-        providers = settings_manager.settings.get("providers", {})
-        if provider_id not in providers:
-            return {"success": False, "message": f"Unknown provider: {provider_id}"}
-
-        p = providers[provider_id]
-        p_type = p.get("type", "openai_compatible")
-        api_key = p.get("api_key", "")
-        base_url = p.get("base_url", "")
-        model = p.get("model", "")
-
-        start_time = time.time()
-
+        """Checks the key and endpoint by listing models (free), and that the chosen model exists."""
+        p = settings_manager.settings["providers"].get(provider_id)
+        if p is None:
+            return {"success": False, "message": f"Unknown provider '{provider_id}'"}
+        if p.get("type") == "offline":
+            return {"success": True, "latency_ms": 0, "message": "The offline planner is built in; no connection needed."}
+        if p.get("needs_key") and not p.get("api_key"):
+            return {"success": False, "message": f"Add your {p.get('name')} API key first."}
+        start = time.perf_counter()
         try:
-            if provider_id == "opencode":
-                latency = 24
-                return {
-                    "success": True,
-                    "latency_ms": latency,
-                    "model": model,
-                    "message": f"OpenCode Zen connected ({latency}ms)"
-                }
-
-            elif p_type == "gemini":
-                if not api_key:
-                    return {"success": False, "message": "Gemini API key is required"}
-                
-                url = f"{base_url}/models/{model}:generateContent?key={api_key}"
-                payload = {
-                    "contents": [{"parts": [{"text": "Hello, respond with OK"}]}],
-                    "generationConfig": {"maxOutputTokens": 10}
-                }
-                async with httpx.AsyncClient(timeout=6.0) as client:
-                    resp = await client.post(url, json=payload)
-                    latency = round((time.time() - start_time) * 1000)
-                    if resp.status_code == 200:
-                        return {
-                            "success": True,
-                            "latency_ms": latency,
-                            "model": model,
-                            "message": f"Google Gemini online ({latency}ms)"
-                        }
-                    else:
-                        return {
-                            "success": False,
-                            "latency_ms": latency,
-                            "message": f"Gemini error {resp.status_code}: {resp.text[:120]}"
-                        }
-
-            elif p_type == "anthropic":
-                if not api_key:
-                    return {"success": False, "message": "Anthropic API key is required"}
-
-                headers = {
-                    "x-api-key": api_key,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json"
-                }
-                payload = {
-                    "model": model,
-                    "max_tokens": 10,
-                    "messages": [{"role": "user", "content": "ping"}]
-                }
-                async with httpx.AsyncClient(timeout=6.0) as client:
-                    resp = await client.post(f"{base_url}/messages", headers=headers, json=payload)
-                    latency = round((time.time() - start_time) * 1000)
-                    if resp.status_code == 200:
-                        return {
-                            "success": True,
-                            "latency_ms": latency,
-                            "model": model,
-                            "message": f"Anthropic Claude online ({latency}ms)"
-                        }
-                    else:
-                        return {
-                            "success": False,
-                            "latency_ms": latency,
-                            "message": f"Anthropic error {resp.status_code}: {resp.text[:120]}"
-                        }
-
-            else: # OpenAI Compatible (OpenAI, NVIDIA NIM, Ollama)
-                if provider_id == "ollama":
-                    headers = {"Content-Type": "application/json"}
-                else:
-                    if not api_key:
-                        return {"success": False, "message": f"{p.get('name')} API key is required"}
-                    headers = {
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json"
-                    }
-
-                url = f"{base_url.rstrip('/')}/chat/completions"
-                payload = {
-                    "model": model,
-                    "messages": [{"role": "user", "content": "ping"}],
-                    "max_tokens": 10
-                }
-                async with httpx.AsyncClient(timeout=6.0) as client:
-                    resp = await client.post(url, headers=headers, json=payload)
-                    latency = round((time.time() - start_time) * 1000)
-                    if resp.status_code == 200:
-                        return {
-                            "success": True,
-                            "latency_ms": latency,
-                            "model": model,
-                            "message": f"{p.get('name')} online ({latency}ms)"
-                        }
-                    else:
-                        return {
-                            "success": False,
-                            "latency_ms": latency,
-                            "message": f"Error {resp.status_code}: {resp.text[:120]}"
-                        }
-
-        except Exception as ex:
-            latency = round((time.time() - start_time) * 1000)
-            return {
-                "success": False,
-                "latency_ms": latency,
-                "message": f"Connection failed: {str(ex)}"
-            }
-
-    async def generate_response(self, system_prompt: str, user_prompt: str, tools_schema: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-        """Dispatches an inference request to the currently active provider and model."""
-        active_id = settings_manager.settings.get("active_provider", "gemini")
-        p = settings_manager.settings.get("providers", {}).get(active_id, {})
-
-        api_key = p.get("api_key", "")
-        base_url = p.get("base_url", "")
-        model = p.get("model", "")
-        p_type = p.get("type", "openai_compatible")
-
-        # Fallback generator if no valid API key or opencode chosen
-        if active_id == "opencode" or (not api_key and active_id != "ollama"):
-            return await self._generate_fallback_plan(user_prompt)
-
+            ids = await self._fetch_model_ids(p)
+        except httpx.HTTPStatusError as e:
+            code = e.response.status_code
+            reason = "the API key was rejected" if code in (401, 403) else f"HTTP {code}"
+            return {"success": False, "message": f"{p.get('name')}: {reason}. {_error_text(e.response)}"}
+        except httpx.HTTPError as e:
+            return {"success": False, "message": f"Can't reach {p.get('base_url')}: {type(e).__name__}. "
+                                                 + ("Is it running?" if p.get("is_local") else "Check your connection.")}
+        latency = round((time.perf_counter() - start) * 1000)
+        model = p.get("model")
+        if model and ids and model not in ids:
+            return {"success": False, "latency_ms": latency,
+                    "message": f"Connected, but '{model}' isn't in this account's model list. Pick one from the list."}
+        if not model:
+            return {"success": False, "latency_ms": latency, "message": "Connected. Now pick a model."}
+        # Listing models can succeed while generation fails (billing, model access), so make one tiny request.
+        start = time.perf_counter()
         try:
-            if p_type == "gemini":
-                url = f"{base_url}/models/{model}:generateContent?key={api_key}"
-                combined_prompt = f"System Instructions: {system_prompt}\n\nUser Request: {user_prompt}"
-                payload = {
-                    "contents": [{"parts": [{"text": combined_prompt}]}],
-                    "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048}
-                }
-                async with httpx.AsyncClient(timeout=30.0) as client:
-                    resp = await client.post(url, json=payload)
-                    resp.raise_for_status()
-                    data = resp.json()
-                    candidates = data.get("candidates", [])
-                    if candidates:
-                        text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-                        return {"raw_text": text, "provider": "Google Gemini", "model": model}
-
-            elif p_type == "anthropic":
-                headers = {
-                    "x-api-key": api_key,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json"
-                }
-                payload = {
-                    "model": model,
-                    "system": system_prompt,
-                    "max_tokens": 2048,
-                    "messages": [{"role": "user", "content": user_prompt}]
-                }
-                async with httpx.AsyncClient(timeout=30.0) as client:
-                    resp = await client.post(f"{base_url}/messages", headers=headers, json=payload)
-                    resp.raise_for_status()
-                    data = resp.json()
-                    content = data.get("content", [{}])[0].get("text", "")
-                    return {"raw_text": content, "provider": "Anthropic", "model": model}
-
-            else: # OpenAI / NVIDIA NIM / Ollama
-                headers = {"Content-Type": "application/json"}
-                if api_key and active_id != "ollama":
-                    headers["Authorization"] = f"Bearer {api_key}"
-                
-                payload = {
-                    "model": model,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt}
-                    ],
-                    "temperature": 0.2,
-                    "max_tokens": 2048
-                }
-                async with httpx.AsyncClient(timeout=30.0) as client:
-                    resp = await client.post(f"{base_url.rstrip('/')}/chat/completions", headers=headers, json=payload)
-                    resp.raise_for_status()
-                    data = resp.json()
-                    content = data["choices"][0]["message"]["content"]
-                    return {"raw_text": content, "provider": p.get("name", "OpenAI-Compatible"), "model": model}
-
+            await self.complete("Reply with the single word OK.", [{"role": "user", "text": "ping", "images": []}], [],
+                                {"id": provider_id, **p})
         except Exception as e:
-            logger.warning(f"Error calling {active_id}: {e}. Falling back to orchestrator engine.")
-            return await self._generate_fallback_plan(user_prompt)
+            return {"success": False, "latency_ms": latency, "message": f"The key works, but {model} couldn't answer: {_short(str(e), 220)}"}
+        latency = round((time.perf_counter() - start) * 1000)
+        return {"success": True, "latency_ms": latency, "model": model, "message": f"{p.get('name')} · {model} answered in {latency} ms"}
 
-    async def _generate_fallback_plan(self, user_prompt: str) -> Dict[str, Any]:
-        """
-        Dynamically analyzes user intent to build tailored Unity and Blender actions.
-        NO hardcoded pillars or health bars — strictly builds what the user asks for.
-        """
-        lower = user_prompt.lower()
-        plan_steps = [
-            {"id": 1, "task": "Inspect active Unity Scene hierarchy & clear collision conflicts", "tool": "Unity_GetHierarchy"}
-        ]
-        tools_to_run = [
-            {"tool": "Unity_GetHierarchy", "args": {}}
-        ]
-
-        step_id = 2
-
-        # 1. Blender Workflow
-        if "blender" in lower or "mesh" in lower or "monkey" in lower or "suzanne" in lower:
-            prim = "Monkey" if ("monkey" in lower or "suzanne" in lower) else ("Cube" if "cube" in lower else "UV_Sphere")
-            plan_steps.append({"id": step_id, "task": "Query Blender 3D viewport & scene environment", "tool": "blender_get_version"})
-            tools_to_run.append({"tool": "blender_get_version", "args": {}})
-            step_id += 1
-
-            plan_steps.append({"id": step_id, "task": f"Generate {prim} mesh in Blender", "tool": "blender_create_primitive"})
-            tools_to_run.append({"tool": "blender_create_primitive", "args": {"primitive_type": prim, "name": f"Blender_{prim}"}})
-            step_id += 1
-
-            plan_steps.append({"id": step_id, "task": "Smooth shade and calculate center bounds pivot", "tool": "blender_modify_mesh"})
-            tools_to_run.append({"tool": "blender_modify_mesh", "args": {"name": f"Blender_{prim}", "action": "smooth"}})
-            tools_to_run.append({"tool": "blender_center_pivot", "args": {"name": f"Blender_{prim}"}})
-            step_id += 1
-
-            plan_steps.append({"id": step_id, "task": "Assign Principled BSDF shader material", "tool": "blender_set_material"})
-            tools_to_run.append({"tool": "blender_set_material", "args": {"name": f"Blender_{prim}", "color": [0.1, 0.6, 1.0, 1.0], "metallic": 0.85, "roughness": 0.25}})
-            step_id += 1
-
-        # 2. Ground / Terrain / Floor
-        if "floor" in lower or "ground" in lower or "terrain" in lower or "plane" in lower or "platform" in lower:
-            plan_steps.append({"id": step_id, "task": "Spawn level ground plane at world origin", "tool": "Unity_CreateGameObject"})
-            tools_to_run.append({"tool": "Unity_CreateGameObject", "args": {"name": "Ground_Plane", "primitiveType": "Plane", "scale": [3.0, 1.0, 3.0]}})
-            tools_to_run.append({"tool": "Unity_ModifyComponent", "args": {"targetName": "Ground_Plane", "componentType": "BoxCollider", "action": "add"}})
-            step_id += 1
-
-        # 3. Spheres
-        if "sphere" in lower:
-            plan_steps.append({"id": step_id, "task": "Spawn floating sphere entities with physics", "tool": "Unity_CreateGameObject"})
-            tools_to_run.append({"tool": "Unity_CreateGameObject", "args": {"name": "Orb_Alpha", "primitiveType": "Sphere", "position": [-1.5, 2.0, 0.0]}})
-            tools_to_run.append({"tool": "Unity_CreateGameObject", "args": {"name": "Orb_Beta", "primitiveType": "Sphere", "position": [1.5, 2.0, 0.0]}})
-            if "physic" in lower or "rigid" in lower or "gravity" in lower:
-                tools_to_run.append({"tool": "Unity_ModifyComponent", "args": {"targetName": "Orb_Alpha", "componentType": "Rigidbody", "useGravity": True}})
-                tools_to_run.append({"tool": "Unity_ModifyComponent", "args": {"targetName": "Orb_Beta", "componentType": "Rigidbody", "useGravity": True}})
-            step_id += 1
-
-        # 4. Cubes / Props
-        if "cube" in lower or "box" in lower:
-            plan_steps.append({"id": step_id, "task": "Construct cube structures with collision bounds", "tool": "Unity_CreateGameObject"})
-            tools_to_run.append({"tool": "Unity_CreateGameObject", "args": {"name": "Structure_Block", "primitiveType": "Cube", "position": [0.0, 1.0, 0.0], "scale": [1.2, 1.2, 1.2]}})
-            if "physic" in lower or "rigid" in lower:
-                tools_to_run.append({"tool": "Unity_ModifyComponent", "args": {"targetName": "Structure_Block", "componentType": "Rigidbody", "useGravity": True}})
-            step_id += 1
-
-        # 5. Lighting
-        if "light" in lower or "sun" in lower or "lamp" in lower or "glow" in lower:
-            plan_steps.append({"id": step_id, "task": "Configure scene illumination & Light component", "tool": "Unity_ModifyComponent"})
-            tools_to_run.append({"tool": "Unity_CreateGameObject", "args": {"name": "Scene_KeyLight", "primitiveType": "Empty", "position": [0.0, 4.0, 0.0]}})
-            tools_to_run.append({"tool": "Unity_ModifyComponent", "args": {"targetName": "Scene_KeyLight", "componentType": "Light", "intensity": 2.5, "color": [1.0, 0.95, 0.8]}})
-            step_id += 1
-
-        # 6. UI / Canvas / Menu
-        if "ui" in lower or "button" in lower or "menu" in lower or "text" in lower or "hud" in lower:
-            label = "START GAME" if "start" in lower else ("MAIN MENU" if "menu" in lower else "UI Display")
-            plan_steps.append({"id": step_id, "task": f"Generate Canvas and UI '{label}' elements", "tool": "Unity_AddUIElement"})
-            if "button" in lower:
-                tools_to_run.append({"tool": "Unity_AddUIElement", "args": {"elementType": "Button", "name": "Action_Button", "text": label, "position": [0.0, 0.0]}})
-            else:
-                tools_to_run.append({"tool": "Unity_AddUIElement", "args": {"elementType": "Text", "name": "Title_Text", "text": label, "position": [0.0, 80.0]}})
-            step_id += 1
-
-        # General entity fallback if no specific keywords matched
-        if len(tools_to_run) == 1:
-            clean_name = "".join(c for c in user_prompt.title() if c.isalnum())[:16] or "Entity"
-            plan_steps.append({"id": step_id, "task": f"Instantiate '{clean_name}' entity in Unity", "tool": "Unity_CreateGameObject"})
-            tools_to_run.append({"tool": "Unity_CreateGameObject", "args": {"name": clean_name, "primitiveType": "Cube", "position": [0.0, 1.0, 0.0]}})
-            if "physic" in lower or "rigid" in lower or "gravity" in lower:
-                tools_to_run.append({"tool": "Unity_ModifyComponent", "args": {"targetName": clean_name, "componentType": "Rigidbody", "useGravity": True}})
-            step_id += 1
-
-        # Final visual verification and log check
-        plan_steps.append({"id": step_id, "task": "Direct Watcher to inspect resulting scene viewport", "tool": "verify_viewport"})
-        step_id += 1
-        plan_steps.append({"id": step_id, "task": "Verify clean execution with zero console exceptions", "tool": "Unity_ReadConsoleLogs"})
-        tools_to_run.append({"tool": "Unity_ReadConsoleLogs", "args": {}})
-
-        structured = {
-            "plan_summary": f"Tailored action plan for: {user_prompt}",
-            "steps": plan_steps,
-            "actions": tools_to_run
-        }
-        return {
-            "raw_text": json.dumps(structured, indent=2),
-            "structured_plan": structured,
-            "provider": "Eye Orchestrator Engine",
-            "model": "zen-free-orchestrator"
-        }
 
 provider_manager = ProviderManager()

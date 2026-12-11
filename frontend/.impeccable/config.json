@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "src/index.css"
+        ],
+        "createdAt": "2026-12-10T08:17:12.629Z",
+        "reason": "Claude's design call: .result left rule is a run-outcome status color (done/failed/cancelled) on an unboxed text block, not a decorative card accent"
+      }
+    ]
+  }
+}

@@ -1,50 +1,143 @@
-"""
-Eye With AI Power - Desktop Orchestrator Launcher
-Starts the FastAPI backend, serves the studio UI, and opens the application.
+"""Eye With AI Power: start the backend and open the app in its own window.
+
+    python run_desktop.py              # desktop window (falls back to the browser)
+    python run_desktop.py --browser    # open in the default browser instead
+    python run_desktop.py --port 8010  # use another port
+
+Running it again while it is already open just brings up another window on the running app.
 """
 
+import argparse
+import json
 import os
-import sys
-import time
-import webbrowser
+import shutil
+import socket
 import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import webbrowser
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parent
-BACKEND_DIR = ROOT_DIR / "backend"
-FRONTEND_DIR = ROOT_DIR / "frontend"
+ROOT = Path(__file__).resolve().parent
+FRONTEND = ROOT / "frontend"
+REQUIRED = ("fastapi", "uvicorn", "httpx", "mss", "PIL", "psutil")
 
-def check_dependencies():
-    print("[Eye With AI Power] Checking system dependencies...")
+
+def log(msg: str) -> None:
+    print(f"[Eye] {msg}", flush=True)
+
+
+def ensure_packages() -> None:
+    missing = []
+    for name in REQUIRED:
+        try:
+            __import__(name)
+        except ImportError:
+            missing.append(name)
+    if missing:
+        log(f"Installing missing Python packages ({', '.join(missing)})...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")])
+
+
+def ensure_frontend() -> None:
+    """The backend serves frontend/dist; build it once if it isn't there."""
+    if (FRONTEND / "dist" / "index.html").exists():
+        return
+    npm = shutil.which("npm")
+    if not npm:
+        log("The UI isn't built and Node.js isn't installed. Install Node.js 18+ and run this again.")
+        sys.exit(1)
+    if not (FRONTEND / "node_modules").exists():
+        log("Installing UI dependencies (first run only)...")
+        subprocess.check_call([npm, "install"], cwd=FRONTEND)
+    log("Building the UI (first run only)...")
+    subprocess.check_call([npm, "run", "build"], cwd=FRONTEND)
+
+
+def running_instance(port: int) -> bool:
+    """True if Eye With AI Power is already answering on this port."""
     try:
-        import fastapi
-        import uvicorn
-        import websockets
-        import mss
-        import PIL
-        print(" -> Python packages verified.")
-    except ImportError as e:
-        print(f" -> Missing Python package: {e}")
-        print(" -> Installing requirements.txt...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", str(ROOT_DIR / "requirements.txt")])
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as r:
+            return "unity" in json.loads(r.read())
+    except Exception:
+        return False
 
-def start_backend():
-    print("[Eye With AI Power] Launching FastAPI Orchestrator on http://127.0.0.1:8000 ...")
+
+def port_free(port: int) -> bool:
+    with socket.socket() as s:
+        return s.connect_ex(("127.0.0.1", port)) != 0
+
+
+def open_window(url: str, prefer_browser: bool, server=None) -> None:
+    """Show the UI. Blocks until the window closes (desktop) or forever (browser + server)."""
+    if not prefer_browser:
+        try:
+            import webview  # pywebview
+            storage = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "EyeWithAIPower" / "webview"
+            storage.mkdir(parents=True, exist_ok=True)
+            webview.create_window("Eye With AI Power", url, width=1440, height=900, min_size=(900, 600),
+                                  background_color="#25272B")
+            # private_mode=False keeps localStorage (conversation history) between launches.
+            webview.start(private_mode=False, storage_path=str(storage))
+            return
+        except Exception as e:  # no WebView2 runtime, no pywebview, headless session...
+            log(f"Desktop window unavailable ({e}); opening the browser instead.")
+    webbrowser.open(url)
+    if server is not None:
+        log("Running. Close this window or press Ctrl+C to quit.")
+        try:
+            while server.started and not server.should_exit:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            pass
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--browser", action="store_true", help="open in the default browser instead of a window")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("EYE_PORT", 8000)))
+    args = parser.parse_args()
+
+    if running_instance(args.port):
+        log("Already running; opening another window.")
+        open_window(f"http://127.0.0.1:{args.port}", args.browser)
+        return
+
+    port = args.port
+    while not port_free(port):
+        port += 1
+        if port > args.port + 20:
+            log("No free port found near %d." % args.port)
+            sys.exit(1)
+    if port != args.port:
+        log(f"Port {args.port} is busy; using {port}.")
+
+    ensure_packages()
+    ensure_frontend()
+
+    sys.path.insert(0, str(ROOT))
     import uvicorn
-    # Add root to pythonpath
-    sys.path.insert(0, str(ROOT_DIR))
-    
-    # Auto-open desktop interface in browser
-    def open_browser():
-        time.sleep(1.5)
-        webbrowser.open("http://127.0.0.1:8000")
-    
-    import threading
-    threading.Thread(target=open_browser, daemon=True).start()
+    from backend.main import app  # imported after the build so it mounts frontend/dist
 
-    from backend.main import app
-    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="info")
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        if not thread.is_alive():
+            log("The backend failed to start; see the error above.")
+            sys.exit(1)
+        time.sleep(0.1)
+
+    url = f"http://127.0.0.1:{port}"
+    log(f"Ready at {url}")
+    open_window(url, args.browser, server)
+    server.should_exit = True
+    thread.join(timeout=5)
+
 
 if __name__ == "__main__":
-    check_dependencies()
-    start_backend()
+    main()
