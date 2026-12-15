@@ -37,8 +37,17 @@ jobs:
         run: |
           $p = Start-Process dist/EyeWithAIPower/EyeWithAIPower.exe -ArgumentList '--port', '8123' -PassThru
           $url = 'http://127.0.0.1:8123'
-          Invoke-RestMethod "$url/api/health" -MaximumRetryCount 30 -RetryIntervalSec 2
-          Invoke-WebRequest $url | Out-Null
+          # A loop, because -MaximumRetryCount doesn't retry a refused connection.
+          $health = $null
+          for ($i = 0; $i -lt 60 -and -not $health -and -not $p.HasExited; $i++) {
+            try { $health = Invoke-RestMethod "$url/api/health" -TimeoutSec 10 } catch { Start-Sleep 2 }
+          }
+          if (-not $health) {
+            Get-Content "$env:LOCALAPPDATA/EyeWithAIPower/eye.log" -ErrorAction SilentlyContinue
+            throw "The packaged app didn't start"
+          }
+          $health
+          Invoke-RestMethod $url | Out-Null
           Stop-Process -Id $p.Id
 
       - name: Publish

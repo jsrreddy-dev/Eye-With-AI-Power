@@ -20,7 +20,7 @@ from .security import LocalOnlyMiddleware
 from .watcher.capture import CaptureError, capture_engine
 from .watcher.detector import event_detector
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("eye_main")
 
