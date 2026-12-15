@@ -1,10 +1,11 @@
-"""Markdown reports of the latest agent run, written to <repo>/artifacts and shown in the UI."""
+"""Markdown reports of the latest agent run, written to <data dir>/artifacts and shown in the UI."""
 import json
 import time
-from pathlib import Path
 from typing import Any, Dict, List
 
-WORKSPACE_ARTIFACTS_DIR = Path(__file__).resolve().parent.parent.parent / "artifacts"
+from ..config import DATA_DIR
+
+WORKSPACE_ARTIFACTS_DIR = DATA_DIR / "artifacts"
 ARTIFACT_FILES = ("run_summary.md", "task_checklist.md", "execution_log.md")
 _BADGES = {"DONE": "✅", "VERIFIED": "✅", "IN_PROGRESS": "🔄", "FAILED": "❌", "SKIPPED": "⏭️", "PENDING": "⚪"}
 

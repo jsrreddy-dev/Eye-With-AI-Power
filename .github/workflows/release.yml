@@ -1,0 +1,49 @@
+# Push a tag like v2.0.0 to test, build and publish the Windows download.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Tag matches APP_VERSION
+        run: |
+          if (-not (Select-String -Path backend/main.py -SimpleMatch "APP_VERSION = `"$($env:GITHUB_REF_NAME.Substring(1))`"")) {
+            throw "Tag $env:GITHUB_REF_NAME doesn't match APP_VERSION in backend/main.py"
+          }
+
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: pip install -r requirements-dev.txt pyinstaller
+      - run: python -m pytest
+      - run: python -m PyInstaller --noconfirm EyeWithAIPower.spec
+
+      - name: The packaged app starts
+        run: |
+          $p = Start-Process dist/EyeWithAIPower/EyeWithAIPower.exe -ArgumentList '--port', '8123' -PassThru
+          $url = 'http://127.0.0.1:8123'
+          Invoke-RestMethod "$url/api/health" -MaximumRetryCount 30 -RetryIntervalSec 2
+          Invoke-WebRequest $url | Out-Null
+          Stop-Process -Id $p.Id
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Compress-Archive dist/EyeWithAIPower EyeWithAIPower-windows.zip
+          gh release create $env:GITHUB_REF_NAME EyeWithAIPower-windows.zip --title "Eye With AI Power $env:GITHUB_REF_NAME" --generate-notes

@@ -4,6 +4,14 @@ Tell it what you want in plain words ("a ground plane and a red ball that falls 
 
 It runs on your PC. The app only accepts connections from this computer, and your keys stay in a local file.
 
+## Download
+
+1. Get `EyeWithAIPower-windows.zip` from the [latest release](https://github.com/jsrreddy-dev/Eye-With-AI-Power/releases/latest) and unzip it.
+2. Run `EyeWithAIPower.exe` inside the folder. You don't need Python or Node.js.
+3. Pick your AI and paste **your own API key**. No key is included; see [Bring your own key](#bring-your-own-key).
+
+The app isn't code-signed, so Windows may show "Windows protected your PC" the first time: choose **More info**, then **Run anyway**. To update, replace the folder; your settings and keys are kept.
+
 ## What it does
 
 - **Builds in Unity and Blender.** It can create and arrange objects, set up physics, lights, materials and UI, open and save scenes, and model, modify and export meshes in Blender. With your permission it can also write C# scripts and Blender Python.
@@ -11,7 +19,7 @@ It runs on your PC. The app only accepts connections from this computer, and you
 - **Checks its work.** It captures the Scene view or the Blender viewport, reads new Unity console errors, and reports anything it broke.
 - **Live view of any window.** Watch Unity, Blender or any other app, and drag over an area to focus on it. Console errors, Play mode changes and large visual changes are logged as they happen. The agent can also look at any window on its own.
 - **Reference images.** Paste, drop or attach up to 4 images (concept art, a screenshot) with your request.
-- **Any AI.** Anthropic Claude, Google Gemini, OpenAI, OpenRouter, NVIDIA NIM, or local models through Ollama or LM Studio. There is also an offline planner that needs no AI. Models that can't read images keep working: screenshots are dropped for them automatically. If Claude declines a request, it retries on a fallback Claude model.
+- **Any AI, with your own key.** 24 cloud services, local models through Ollama or LM Studio, and any other OpenAI-compatible server. There is also an offline planner that needs no AI. Models that can't read images keep working: screenshots are dropped for them automatically. If Claude declines a request, it retries on a fallback Claude model.
 - **Undo a whole request in Unity** with one button, and **Try again** on requests that failed. **Fix these errors** hands any Unity console errors back to the agent. Press Esc to stop a request.
 - **A report for every run.** Each request produces a summary, a checklist, and a log of every action with its arguments and results.
 
@@ -25,7 +33,7 @@ It runs on your PC. The app only accepts connections from this computer, and you
 
 Windows 10 or 11 is required: window capture uses Windows APIs.
 
-## Start
+## Run from source
 
 You need Python 3.10+ and Node.js 18+ (Node.js is only used to build the UI on first run).
 
@@ -37,6 +45,21 @@ python run_desktop.py
 ```
 
 The app opens in its own window. If WebView2 is unavailable, it opens in your browser instead; you can also force the browser with `python run_desktop.py --browser`. On first run the UI is built automatically. If port 8000 is busy, the app picks the next free port.
+
+## Bring your own key
+
+Everyone uses their own account with the AI service they choose, and that service bills them directly. Open **Settings**, pick the service, press **Get a key**, paste the key, and press **Save and test**. Then choose one of the models listed for your account.
+
+| | Services |
+|---|---|
+| Cloud | Anthropic Claude, Google Gemini, OpenAI, xAI Grok, DeepSeek, Mistral, Cohere, Moonshot Kimi, Z.ai GLM, Alibaba Qwen, MiniMax |
+| Cloud, many models on one key | OpenRouter, Vercel AI Gateway, Hugging Face, NVIDIA NIM, Groq, Cerebras, Together AI, Fireworks AI, SambaNova, DeepInfra, Nebius, Novita AI, SiliconFlow |
+| On your PC, no key | Ollama, LM Studio |
+| Anything else | *Any other (OpenAI-compatible)*: enter its address, key and model. Works for vLLM, llama.cpp, LiteLLM, Azure OpenAI (`https://<resource>.openai.azure.com/openai/v1`) and similar |
+
+The agent works by calling tools, so pick a model that supports tool calling.
+
+Your key is stored unencrypted on your PC and is sent only to the service you picked. Don't share the settings file.
 
 ## Connect your apps
 
@@ -53,7 +76,7 @@ The setup screen opens the first time you start the app. You can reopen it later
 - **Most steps per request** limits how many actions one request can take (25 by default).
 - **Live view settings:** frame rate, how much of the view must change to log a change, and which Unity events to show.
 
-Settings and keys are saved in `config/providers.json`. Set `EYE_CONFIG_DIR` to keep them somewhere else. Keys can also come from the `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` and `NVIDIA_API_KEY` environment variables.
+The downloaded app saves settings, keys, run reports and its log (`eye.log`) in `%LOCALAPPDATA%\EyeWithAIPower`. From source, settings and keys are in `config/providers.json`. Set `EYE_CONFIG_DIR` to keep them somewhere else. Keys can also come from environment variables such as `ANTHROPIC_API_KEY` or `GROQ_API_KEY`; `backend/config.py` has the name for each service.
 
 ## Development
 
@@ -67,6 +90,13 @@ cd frontend; npm install; npm run dev  # UI with hot reload on :5173 (run the ba
 
 ```powershell
 blender -b --factory-startup --python backend/tests/blender_live_check.py
+```
+
+To publish a release, set `APP_VERSION` in `backend/main.py`, commit, and push a matching tag (`v2.0.0`). GitHub Actions runs the tests, builds the app, checks that it starts, and publishes the zip. To build it yourself after `npm run build`:
+
+```powershell
+pip install pyinstaller
+python -m PyInstaller --noconfirm EyeWithAIPower.spec   # writes dist/EyeWithAIPower
 ```
 
 See [CLAUDE.md](CLAUDE.md) for the architecture.

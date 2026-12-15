@@ -210,3 +210,55 @@ def test_text_only_model_retries_without_images(monkeypatch):
     monkeypatch.setitem(m.ADAPTERS, "openai_compatible", other_error)
     with pytest.raises(m.ProviderError):
         asyncio.run(m.ProviderManager().complete("s", msgs, [], p))
+
+
+def _serve(monkeypatch, models, chat=None, models_status=200):
+    """Fake one OpenAI-compatible server: its /models reply and its /chat/completions reply."""
+    async def get(self_client, url, headers=None, **kw):
+        kind = {"text": models} if isinstance(models, str) else {"json": models}
+        return httpx.Response(models_status, request=httpx.Request("GET", url), **kind)
+
+    async def post(self_client, url, headers=None, json=None, **kw):
+        status, body = chat
+        return httpx.Response(status, json=body, request=httpx.Request("POST", url))
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+
+
+def _test_custom(monkeypatch, model="m"):
+    monkeypatch.setitem(pm.settings_manager.settings["providers"], "custom", {
+        "name": "Custom", "type": "openai_compatible", "base_url": "http://x/v1", "api_key": "k", "model": model})
+    return asyncio.run(pm.provider_manager.test_connection("custom"))
+
+
+ANSWER = (200, {"choices": [{"message": {"content": "OK"}}]})
+
+
+def test_model_list_shapes(monkeypatch):
+    p = {"type": "openai_compatible", "base_url": "http://x/v1"}
+    for reply in ({"data": [{"id": "b"}, {"id": "a"}]}, [{"id": "b"}, {"id": "a"}]):  # Together sends a bare list
+        _serve(monkeypatch, reply)
+        assert asyncio.run(pm.provider_manager._fetch_model_ids(p)) == ["a", "b"]
+
+
+def test_connection_is_judged_by_a_real_answer(monkeypatch):
+    _serve(monkeypatch, {"data": [{"id": "other"}]}, ANSWER)
+    assert _test_custom(monkeypatch)["success"]  # aliases and Azure deployments work without being listed
+    _serve(monkeypatch, {}, ANSWER, models_status=404)
+    assert _test_custom(monkeypatch)["success"]  # server without a model list
+    assert "model" in _test_custom(monkeypatch, model="")["message"]
+    _serve(monkeypatch, {"data": [{"id": "m"}]}, (401, {"error": {"message": "bad key"}}))
+    r = _test_custom(monkeypatch)  # public model list, wrong key
+    assert not r["success"] and "bad key" in r["message"] and "key works" not in r["message"]
+    _serve(monkeypatch, "<html>hello</html>")
+    r = _test_custom(monkeypatch)
+    assert not r["success"] and "/v1" in r["message"]
+
+
+def test_every_provider_is_usable():
+    from backend.config import DEFAULT_PROVIDERS
+    for pid, p in DEFAULT_PROVIDERS.items():
+        assert p["type"] in pm.ADAPTERS, pid
+        assert p["api_key"] == "", f"{pid} ships with a key"
+        if p["needs_key"]:
+            assert p["base_url"].startswith("https://") and p["key_url"].startswith("https://"), pid

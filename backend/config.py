@@ -1,13 +1,23 @@
 import copy
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Dict
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-CONFIG_DIR = Path(os.environ.get("EYE_CONFIG_DIR", ROOT_DIR / "config"))
+# The packaged app keeps user data outside its own folder: updating must not lose it, and a shared copy must not contain keys.
+DATA_DIR = (Path(os.environ.get("LOCALAPPDATA", Path.home())) / "EyeWithAIPower") if getattr(sys, "frozen", False) else ROOT_DIR
+CONFIG_DIR = Path(os.environ.get("EYE_CONFIG_DIR", DATA_DIR / "config"))
 CONFIG_FILE = CONFIG_DIR / "providers.json"
+
+
+def _cloud(name: str, env: str, base_url: str, key_url: str) -> Dict[str, Any]:
+    """An OpenAI-compatible cloud service. No default model: the user picks from the live list, so it can't go stale."""
+    return {"name": name, "type": "openai_compatible", "api_key": os.getenv(env, ""), "base_url": base_url, "model": "",
+            "is_local": False, "needs_key": True, "key_url": key_url}
+
 
 # "type" picks the adapter in providers/manager.py.
 DEFAULT_PROVIDERS: Dict[str, Dict[str, Any]] = {
@@ -71,6 +81,27 @@ DEFAULT_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "needs_key": True,
         "key_url": "https://build.nvidia.com/",
     },
+    "xai": _cloud("xAI Grok", "XAI_API_KEY", "https://api.x.ai/v1", "https://console.x.ai"),
+    "deepseek": _cloud("DeepSeek", "DEEPSEEK_API_KEY", "https://api.deepseek.com/v1", "https://platform.deepseek.com/api_keys"),
+    "mistral": _cloud("Mistral", "MISTRAL_API_KEY", "https://api.mistral.ai/v1", "https://console.mistral.ai/api-keys"),
+    "groq": _cloud("Groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1", "https://console.groq.com/keys"),
+    "cerebras": _cloud("Cerebras", "CEREBRAS_API_KEY", "https://api.cerebras.ai/v1", "https://cloud.cerebras.ai"),
+    "together": _cloud("Together AI", "TOGETHER_API_KEY", "https://api.together.xyz/v1", "https://api.together.ai/settings/api-keys"),
+    "fireworks": _cloud("Fireworks AI", "FIREWORKS_API_KEY", "https://api.fireworks.ai/inference/v1",
+                        "https://app.fireworks.ai/settings/users/api-keys"),
+    "cohere": _cloud("Cohere", "COHERE_API_KEY", "https://api.cohere.ai/compatibility/v1", "https://dashboard.cohere.com/api-keys"),
+    "huggingface": _cloud("Hugging Face", "HF_TOKEN", "https://router.huggingface.co/v1", "https://huggingface.co/settings/tokens"),
+    "moonshot": _cloud("Moonshot Kimi", "MOONSHOT_API_KEY", "https://api.moonshot.ai/v1", "https://platform.moonshot.ai/console/api-keys"),
+    "zai": _cloud("Z.ai GLM", "ZAI_API_KEY", "https://api.z.ai/api/paas/v4", "https://z.ai/manage-apikey/apikey-list"),
+    "qwen": _cloud("Alibaba Qwen (international)", "DASHSCOPE_API_KEY", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                   "https://modelstudio.console.alibabacloud.com"),
+    "minimax": _cloud("MiniMax", "MINIMAX_API_KEY", "https://api.minimax.io/v1", "https://platform.minimax.io"),
+    "sambanova": _cloud("SambaNova", "SAMBANOVA_API_KEY", "https://api.sambanova.ai/v1", "https://cloud.sambanova.ai/apis"),
+    "deepinfra": _cloud("DeepInfra", "DEEPINFRA_API_KEY", "https://api.deepinfra.com/v1/openai", "https://deepinfra.com/dash/api_keys"),
+    "nebius": _cloud("Nebius", "NEBIUS_API_KEY", "https://api.tokenfactory.nebius.com/v1", "https://tokenfactory.nebius.com"),
+    "novita": _cloud("Novita AI", "NOVITA_API_KEY", "https://api.novita.ai/openai/v1", "https://novita.ai/settings/key-management"),
+    "siliconflow": _cloud("SiliconFlow", "SILICONFLOW_API_KEY", "https://api.siliconflow.com/v1", "https://cloud.siliconflow.com/account/ak"),
+    "vercel": _cloud("Vercel AI Gateway (many models)", "AI_GATEWAY_API_KEY", "https://ai-gateway.vercel.sh/v1", "https://vercel.com/ai-gateway"),
     "ollama": {
         "name": "Ollama (local)",
         "type": "openai_compatible",
@@ -92,7 +123,7 @@ DEFAULT_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "key_url": "https://lmstudio.ai/",
     },
     "custom": {
-        "name": "Custom OpenAI-compatible",
+        "name": "Any other (OpenAI-compatible)",
         "type": "openai_compatible",
         "api_key": "",
         "base_url": "",

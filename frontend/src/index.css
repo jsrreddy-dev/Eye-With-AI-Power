@@ -265,7 +265,7 @@ button.watching { color: var(--z); border-color: var(--z); }
 
 .provider-form { display: grid; grid-template-columns: 210px 1fr; gap: 16px; }
 @media (max-width: 640px) { .provider-form { grid-template-columns: 1fr; } }
-.provider-list { display: grid; gap: 2px; align-content: start; }
+.provider-list { display: grid; gap: 2px; align-content: start; max-height: 340px; overflow-y: auto; }
 .provider-option { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; padding: 6px 8px; border-radius: var(--radius-s); cursor: pointer; }
 .provider-option:hover { background: var(--raise); }
 .provider-option.selected { background: var(--raise); box-shadow: inset 2px 0 0 var(--z); }

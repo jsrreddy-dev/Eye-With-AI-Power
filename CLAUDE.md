@@ -31,6 +31,8 @@ To test the Blender add-on inside a real Blender:
 blender -b --factory-startup --python backend/tests/blender_live_check.py
 ```
 
+Release: push a tag `vX.Y.Z` that matches `APP_VERSION` in `backend/main.py`. `.github/workflows/release.yml` tests, builds `EyeWithAIPower.spec` with PyInstaller, and publishes the zip. In the packaged app (`sys.frozen`) there is no console, and user data goes to `%LOCALAPPDATA%\EyeWithAIPower` (`DATA_DIR` in `backend/config.py`).
+
 The tests' `conftest.py` points `EYE_CONFIG_DIR` at a temp directory and clears API-key environment variables, so the tests never touch real settings. pytest-asyncio is not installed: async code is tested with `asyncio.run`.
 
 ## Architecture
@@ -54,14 +56,14 @@ The tests' `conftest.py` points `EYE_CONFIG_DIR` at a temp directory and clears 
 - Run reports are written to `artifacts/` (gitignored) and served by `GET /api/artifacts`.
 
 **Providers** (`backend/providers/manager.py`):
-- Each provider `type` has its own adapter: `anthropic` (SDK), `gemini` (REST), `openai_compatible` (OpenAI, OpenRouter, NIM, Ollama, LM Studio, custom) and `offline` (a keyword planner, used only when the user selects it).
+- Each provider `type` has its own adapter: `anthropic` (SDK), `gemini` (REST), `openai_compatible` (OpenAI, OpenRouter, Groq, Ollama, custom and the rest; add one with a `_cloud(...)` line in `DEFAULT_PROVIDERS`) and `offline` (a keyword planner, used only when the user selects it).
 - A missing key raises `ProviderError`. It never falls back silently.
 - Anthropic requests use streaming plus `get_final_message`, prompt caching, and, for current Opus/Sonnet/Fable models, the server-side refusal fallback beta (`CLAUDE_FALLBACK_MODELS`).
 - Gemini replays its own raw parts to keep thought signatures.
 - If a model rejects images, `complete` retries without them and remembers that model as text-only for the session.
 
 **Settings** (`backend/config.py`):
-- Stored in `config/providers.json`, or under `EYE_CONFIG_DIR`, and merged over the defaults.
+- Stored in `config/providers.json` under `DATA_DIR` (the repo, or the user's profile when packaged), or under `EYE_CONFIG_DIR`, and merged over the defaults.
 - Real keys are stored in plaintext. The file is gitignored; never commit it.
 - `get_public_settings()` returns masked keys only, and `update_provider` ignores masked values.
 

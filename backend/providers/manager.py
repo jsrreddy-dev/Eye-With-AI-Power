@@ -392,10 +392,11 @@ class ProviderManager:
                         if "generateContent" in m.get("supportedGenerationMethods", [])]
             resp = await client.get(p["base_url"].rstrip("/") + "/models", headers=_oa_headers(p))
             resp.raise_for_status()
-            return sorted(m["id"] for m in resp.json().get("data", []))
+            data = resp.json()
+            return sorted(m["id"] for m in (data if isinstance(data, list) else data.get("data") or []))  # Together sends a bare list
 
     async def test_connection(self, provider_id: str) -> Dict[str, Any]:
-        """Checks the key and endpoint by listing models (free), and that the chosen model exists."""
+        """Checks the endpoint by listing models (free), then the key and the chosen model with one tiny request."""
         p = settings_manager.settings["providers"].get(provider_id)
         if p is None:
             return {"success": False, "message": f"Unknown provider '{provider_id}'"}
@@ -405,28 +406,30 @@ class ProviderManager:
             return {"success": False, "message": f"Add your {p.get('name')} API key first."}
         start = time.perf_counter()
         try:
-            ids = await self._fetch_model_ids(p)
+            await self._fetch_model_ids(p)
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
-            reason = "the API key was rejected" if code in (401, 403) else f"HTTP {code}"
-            return {"success": False, "message": f"{p.get('name')}: {reason}. {_error_text(e.response)}"}
+            if code != 404 or not p.get("model"):  # some servers have no model list; the request below decides
+                reason = "the API key was rejected" if code in (401, 403) else f"HTTP {code}"
+                hint = " Type a model name if this server has no model list." if code == 404 else ""
+                return {"success": False, "message": f"{p.get('name')}: {reason}. {_error_text(e.response)}{hint}"}
         except httpx.HTTPError as e:
             return {"success": False, "message": f"Can't reach {p.get('base_url')}: {type(e).__name__}. "
                                                  + ("Is it running?" if p.get("is_local") else "Check your connection.")}
+        except (httpx.InvalidURL, ValueError):
+            return {"success": False, "message": f"{p.get('base_url') or 'An empty address'} isn't an OpenAI-compatible API. "
+                                                 "The address usually ends in /v1."}
         latency = round((time.perf_counter() - start) * 1000)
         model = p.get("model")
-        if model and ids and model not in ids:
-            return {"success": False, "latency_ms": latency,
-                    "message": f"Connected, but '{model}' isn't in this account's model list. Pick one from the list."}
         if not model:
             return {"success": False, "latency_ms": latency, "message": "Connected. Now pick a model."}
-        # Listing models can succeed while generation fails (billing, model access), so make one tiny request.
+        # Some services list models without checking the key, and billing or model access can still fail.
         start = time.perf_counter()
         try:
             await self.complete("Reply with the single word OK.", [{"role": "user", "text": "ping", "images": []}], [],
                                 {"id": provider_id, **p})
         except Exception as e:
-            return {"success": False, "latency_ms": latency, "message": f"The key works, but {model} couldn't answer: {_short(str(e), 220)}"}
+            return {"success": False, "latency_ms": latency, "message": f"Connected, but {model} couldn't answer: {_short(str(e), 220)}"}
         latency = round((time.perf_counter() - start) * 1000)
         return {"success": True, "latency_ms": latency, "model": model, "message": f"{p.get('name')} · {model} answered in {latency} ms"}
 

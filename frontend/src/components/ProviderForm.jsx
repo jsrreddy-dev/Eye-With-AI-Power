@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ExternalLink, LoaderCircle, X } from 'lucide-react'
 import { api } from '../api'
 
@@ -13,6 +13,11 @@ export default function ProviderForm({ settings, onSaved }) {
   const [models, setModels] = useState([])
   const [busy, setBusy] = useState(null)
   const [result, setResult] = useState(null)
+  const list = useRef(null)
+
+  useEffect(() => { // next frame: the dialog around this form isn't open yet
+    requestAnimationFrame(() => list.current?.querySelector(':checked')?.scrollIntoView({ block: 'nearest' }))
+  }, [])
 
   useEffect(() => {
     setKey(''); setBaseUrl(p.base_url || ''); setModel(p.model || ''); setResult(null); setModels([])
@@ -38,13 +43,12 @@ export default function ProviderForm({ settings, onSaved }) {
     } finally { setBusy(null) }
   }
 
-  const order = ['anthropic', 'gemini', 'openai', 'openrouter', 'nvidia_nim', 'ollama', 'lmstudio', 'custom', 'offline']
-  const ids = [...order.filter((id) => providers[id]), ...Object.keys(providers).filter((id) => !order.includes(id))]
+  const ids = [...Object.keys(providers).filter((id) => id !== 'offline'), 'offline'].filter((id) => providers[id])
   const editableUrl = selected === 'custom' || p.is_local
 
   return (
     <div className="provider-form">
-      <div className="provider-list" role="radiogroup" aria-label="AI provider">
+      <div className="provider-list" ref={list} role="radiogroup" aria-label="AI provider">
         {ids.map((id) => {
           const info = providers[id]
           return (
@@ -74,7 +78,7 @@ export default function ProviderForm({ settings, onSaved }) {
             {editableUrl && (
               <label className="field">
                 <span>Server address</span>
-                <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="http://localhost:11434/v1" />
+                <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={selected === 'custom' ? 'https://example.com/v1' : 'http://localhost:11434/v1'} />
               </label>
             )}
             <label className="field">
@@ -82,6 +86,7 @@ export default function ProviderForm({ settings, onSaved }) {
               <input list={`models-${selected}`} value={model} onChange={(e) => setModel(e.target.value)} placeholder="Pick or type a model name" />
               <datalist id={`models-${selected}`}>{models.map((m) => <option key={m.id} value={m.id} />)}</datalist>
             </label>
+            {selected !== 'anthropic' && !model && <p className="muted small">Save your key first; the models you can use are then listed here.</p>}
             {selected === 'anthropic' && <p className="muted small">If Claude declines a request, it automatically retries on a fallback Claude model.</p>}
           </>
         )}

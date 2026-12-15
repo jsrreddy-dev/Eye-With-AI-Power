@@ -22,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
+FROZEN = getattr(sys, "frozen", False)  # running as the packaged .exe: everything is bundled and there is no console
 REQUIRED = ("fastapi", "uvicorn", "httpx", "mss", "PIL", "psutil")
 
 
@@ -85,7 +86,11 @@ def open_window(url: str, prefer_browser: bool, server=None) -> None:
         except Exception as e:  # no WebView2 runtime, no pywebview, headless session...
             log(f"Desktop window unavailable ({e}); opening the browser instead.")
     webbrowser.open(url)
-    if server is not None:
+    if server is not None and FROZEN:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, f"Eye With AI Power is open in your browser at {url}\n\nPress OK to quit it.",
+                                         "Eye With AI Power", 0x40)
+    elif server is not None:
         log("Running. Close this window or press Ctrl+C to quit.")
         try:
             while server.started and not server.should_exit:
@@ -105,6 +110,12 @@ def main() -> None:
         open_window(f"http://127.0.0.1:{args.port}", args.browser)
         return
 
+    if FROZEN:
+        from backend.config import DATA_DIR
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        # A windowed .exe has no stdout/stderr, and uvicorn's logging needs them.
+        sys.stdout = sys.stderr = open(DATA_DIR / "eye.log", "w", encoding="utf-8", buffering=1)
+
     port = args.port
     while not port_free(port):
         port += 1
@@ -114,10 +125,10 @@ def main() -> None:
     if port != args.port:
         log(f"Port {args.port} is busy; using {port}.")
 
-    ensure_packages()
-    ensure_frontend()
-
-    sys.path.insert(0, str(ROOT))
+    if not FROZEN:
+        ensure_packages()
+        ensure_frontend()
+        sys.path.insert(0, str(ROOT))
     import uvicorn
     from backend.main import app  # imported after the build so it mounts frontend/dist
 
