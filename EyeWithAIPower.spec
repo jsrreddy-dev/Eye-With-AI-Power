@@ -6,5 +6,6 @@ a = Analysis(
     excludes=["tkinter", "pytest"],
 )
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, exclude_binaries=True, name="EyeWithAIPower", console=False)
+exe = EXE(pyz, a.scripts, exclude_binaries=True, name="EyeWithAIPower", console=False,
+          icon="frontend/public/logo.ico")
 COLLECT(exe, a.binaries, a.datas, name="EyeWithAIPower")

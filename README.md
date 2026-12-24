@@ -1,3 +1,5 @@
+<img src="frontend/public/logo.svg" width="96" alt="">
+
 # Eye With AI Power
 
 Tell it what you want in plain words ("a ground plane and a red ball that falls onto it") and an AI agent builds it in your open **Unity** project or **Blender** file. It checks its own work with screenshots and the Unity console, and then tells you what it did.

@@ -98,7 +98,7 @@ def open_window(url: str, prefer_browser: bool, server=None) -> None:
             webview.create_window(TITLE, url, width=1440, height=900, min_size=(900, 600),
                                   background_color="#25272B")
             # private_mode=False keeps localStorage (conversation history) between launches.
-            webview.start(private_mode=False, storage_path=str(storage))
+            webview.start(private_mode=False, storage_path=str(storage), icon=str(FRONTEND / "dist" / "logo.ico"))
             return
         except Exception as e:  # no WebView2 runtime, no pywebview, headless session...
             log(f"Desktop window unavailable ({e}); opening the browser instead.")

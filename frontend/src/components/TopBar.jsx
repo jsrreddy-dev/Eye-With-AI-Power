@@ -35,10 +35,7 @@ export default function TopBar({ health, offline, onSetup, onSettings, view, set
   return (
     <header className="topbar">
       <div className="brand">
-        <svg viewBox="0 0 32 32" width="22" height="22" aria-hidden>
-          <path d="M2 16c4-7 9-10 14-10s10 3 14 10c-4 7-9 10-14 10S6 23 2 16z" fill="none" stroke="currentColor" strokeWidth="2" />
-          <circle cx="16" cy="16" r="4.5" fill="var(--z)" />
-        </svg>
+        <img src="/logo.svg" width="26" height="26" alt="" />
         <span>Eye With AI Power</span>
       </div>
       <nav className="engines" aria-label="Connected apps">
