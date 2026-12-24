@@ -173,6 +173,7 @@ class UnityBridge:
             "is_unity_editor_running": bool(running),
             "is_unity_hub_running": any("unity hub" in (p.name() or "").lower() for p in psutil.process_iter(["name"])),
             "running_editors": running,
+            "open_project_has_bridge": any(e["project_path"] and self.bridge_status(e["project_path"])["bridge_installed"] for e in running),
         }
 
     # ---------- connection ----------
@@ -208,7 +209,7 @@ class UnityBridge:
             if await self.connect():
                 return await self.client.call_http(method, params, timeout=timeout)
             raise BridgeUnavailable(
-                "Unity is not connected. Open your project in Unity and install the bridge from the Setup Wizard.")
+                "Unity is not connected. Open your project in Unity and add the bridge from the setup screen.")
 
     def _cached_detection(self) -> Dict[str, Any]:
         """Install scans touch the disk and every process; health is polled often, so reuse them briefly."""

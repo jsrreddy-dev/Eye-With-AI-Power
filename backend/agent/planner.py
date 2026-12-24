@@ -15,6 +15,7 @@ from ..mcp_client.blender_bridge import BlenderBridge
 from ..mcp_client.unity_bridge import UnityBridge
 from ..providers.manager import ProviderError, provider_manager
 from ..watcher.capture import CaptureError, capture_engine
+from . import scripts
 from .artifacts import artifact_generator
 from .tools import BY_NAME, available_tools
 
@@ -66,6 +67,7 @@ class AgenticPlanner:
         self.history: List[Dict[str, str]] = []  # earlier goals in this session, for follow-ups
         self.listeners: List[Callable[[Dict[str, Any]], None]] = []
         self._task: Optional[asyncio.Task] = None
+        self._scripts_read: set = set()  # files the model has seen in full this run, so it may replace them
 
     # ---------- events ----------
 
@@ -127,8 +129,10 @@ class AgenticPlanner:
             "check Unity_ReadConsoleLogs with errorsOnly. Fix what you broke.",
             "- If a tool returns an error, read it and adapt; don't repeat the same failing call.",
             "- Don't save scenes or files unless the user asked to.",
-            ("- You may write scripts (Unity_CreateScript, blender_run_python)." if allow_code else
-             "- Writing code is disabled by the user; achieve the goal with the other tools or explain what's missing."),
+            ("- You may write code. To fix or change an existing script: eye_read_script, then eye_edit_script with the "
+             "smallest change, then Unity_ReadConsoleLogs with errorsOnly. Unity_CreateScript is for new scripts." if allow_code else
+             "- Writing code is turned off, so you can read scripts (eye_read_script) but not change them. If the goal needs a "
+             "code change, explain the exact change and say the user can turn on 'Let the agent write code' in Settings."),
             "- Finish with two or three plain sentences: what you did and anything the user should check. Be honest about failures.",
         ])
 
@@ -139,6 +143,7 @@ class AgenticPlanner:
         self.cancel_requested = False
         self.current_goal = goal
         self.steps, self.execution_log = [], []
+        self._scripts_read = set()
         cfg = settings_manager.settings["agent"]
         provider = provider_manager.active()
         started = time.time()
@@ -182,7 +187,7 @@ class AgenticPlanner:
                 if not reply["tool_calls"]:
                     if reply["stop"] == "pause_turn":
                         continue
-                    final_text = reply["text"] or "Done."
+                    final_text = reply["text"] or "The AI stopped without saying what it did. Check the steps above, or try again."
                     if reply["stop"] in ("max_tokens", "length"):
                         final_text += " (The reply was cut off.)"
                     break
@@ -298,11 +303,26 @@ class AgenticPlanner:
             result["path"] = placed.get("path")
         return result
 
+    def _project_path(self) -> str:
+        return (self.unity.info or {}).get("projectPath") or ""
+
+    def _check_overwrite(self, path: str):
+        """Replacing a script the model hasn't fully read would throw away the user's code; keep a copy when it has."""
+        try:
+            file = scripts.resolve(self._project_path(), path)
+        except ValueError:
+            return  # not an existing script: the bridge validates the path
+        if file not in self._scripts_read:
+            raise ValueError(f"{path} already exists. Read it with eye_read_script, then change it with eye_edit_script.")
+        scripts.back_up(file)
+
     async def _dispatch(self, spec: Dict[str, Any], args: Dict[str, Any]) -> Any:
         name = spec["name"]
         if spec["engine"] == "unity":
             if name == "Unity_CaptureActiveView":
                 args.setdefault("maxSize", 768)
+            if name == "Unity_CreateScript" and args.get("overwrite"):
+                self._check_overwrite(args.get("path"))
             return await self.unity.call(name, args)
         if spec["engine"] == "blender":
             if name == "blender_render_viewport":
@@ -316,6 +336,18 @@ class AgenticPlanner:
             return {"success": True, "message": "Checklist shown to the user."}
         if name == "eye_blender_to_unity":
             return await self._blender_to_unity(args)
+        if name == "eye_read_script":
+            file = scripts.resolve(self._project_path(), args.get("path"))
+            result = scripts.read(file, args.get("start_line") or 1)
+            if (args.get("start_line") or 1) <= 1 and "next_start_line" not in result:
+                self._scripts_read.add(file)
+            return result
+        if name == "eye_edit_script":
+            file = scripts.resolve(self._project_path(), args.get("path"))
+            backup = scripts.edit(file, args.get("old_text") or "", args.get("new_text") or "")
+            await self.unity.call("Unity_RefreshAssets", {})
+            return {"success": True, "message": f"Edited {args['path']} (previous version saved to {backup}). Unity is compiling; "
+                                                "check Unity_ReadConsoleLogs with errorsOnly."}
         if name == "eye_list_windows":
             wins = await asyncio.to_thread(capture_engine.get_open_windows)
             return {"windows": [{"title": w["title"], "app": w["process"], "minimized": w["minimized"]} for w in wins]}

@@ -48,6 +48,7 @@ export function useSocket(path, onMessage) {
 
 /** "Unity_CreateGameObject" -> "Create game object" */
 export function toolLabel(name = '') {
+  if (name === 'eye_blender_to_unity') return 'Blender to Unity'
   const bare = name.replace(/^(Unity_|blender_|eye_)/, '')
   const words = bare.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().trim()
   return words.charAt(0).toUpperCase() + words.slice(1)

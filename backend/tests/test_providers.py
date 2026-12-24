@@ -262,3 +262,20 @@ def test_every_provider_is_usable():
         assert p["api_key"] == "", f"{pid} ships with a key"
         if p["needs_key"]:
             assert p["base_url"].startswith("https://") and p["key_url"].startswith("https://"), pid
+
+
+def test_ollama_uses_its_own_api_with_room_for_the_goal(monkeypatch):
+    cap = _Capture({"model": "q", "done_reason": "stop", "message": {"content": "", "tool_calls": [
+        {"function": {"name": "Unity_GetProjectVersion", "arguments": {"a": 1}}}]}})
+    cap.install(monkeypatch)
+    p = {"id": "ollama", "type": "openai_compatible", "base_url": "http://localhost:11434/v1", "model": "q"}
+    out = asyncio.run(pm.provider_manager.complete("sys", TRANSCRIPT, TOOLS, p))
+    assert cap.url == "http://localhost:11434/api/chat" and cap.body["options"]["num_ctx"] == 16384
+    roles = [m["role"] for m in cap.body["messages"]]
+    assert roles == ["system", "user", "assistant", "tool", "user"]
+    assert cap.body["messages"][1]["images"] == ["UE5H"] and cap.body["messages"][4]["images"] == ["SlBH"]
+    assert cap.body["messages"][2]["tool_calls"][0]["function"]["arguments"] == {"name": "Box"}
+    assert out["tool_calls"][0]["args"] == {"a": 1} and out["tool_calls"][0]["id"]
+    long = TRANSCRIPT + [{"role": "user", "text": "x" * 60000}]
+    asyncio.run(pm.provider_manager.complete("sys", long, TOOLS, p))
+    assert cap.body["options"]["num_ctx"] == 32768

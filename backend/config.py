@@ -107,7 +107,7 @@ DEFAULT_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "type": "openai_compatible",
         "api_key": "",
         "base_url": "http://localhost:11434/v1",
-        "model": "llama3.2:latest",
+        "model": "",  # the UI picks one that is installed
         "is_local": True,
         "needs_key": False,
         "key_url": "https://ollama.com/download",

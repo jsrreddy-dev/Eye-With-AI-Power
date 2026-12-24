@@ -289,11 +289,12 @@ async def test_provider(provider_id: str):
 @app.get("/api/wizard/unity/projects")
 async def unity_projects():
     hub = await asyncio.to_thread(UnityBridge.hub_projects)
+    open_now = [e["project_path"] for e in UnityBridge._editor_processes() if e.get("project_path")]
+    open_paths = {p.lower() for p in open_now}
     known = {p["path"].lower() for p in hub}
+    extra = {p.lower(): p for p in open_now + settings_manager.settings["engines"]["recent_unity_projects"]}  # Hub may not list them
     recent = [{"title": Path(p).name, "path": p, "version": project_version(p), **UnityBridge.bridge_status(p)}
-              for p in settings_manager.settings["engines"]["recent_unity_projects"]
-              if p.lower() not in known and Path(p).is_dir()]
-    open_paths = {(e.get("project_path") or "").lower() for e in UnityBridge._editor_processes()}
+              for key, p in extra.items() if key not in known and Path(p).is_dir()]
     projects = [{**p, "is_open": p["path"].lower() in open_paths} for p in recent + hub]
     return {"projects": projects, "editors": UnityBridge.installed_editors(), "bridge_version": CURRENT_BRIDGE_VERSION}
 

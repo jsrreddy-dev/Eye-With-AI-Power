@@ -123,11 +123,56 @@ def _oa_headers(p: Dict[str, Any]) -> Dict[str, str]:
     return h
 
 
+async def _ollama_complete(p: Dict[str, Any], system: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]):
+    """Ollama's own API. Its OpenAI-style one can't set the context size, and the usual default (4096 tokens) is smaller
+    than our tool list: Ollama then silently drops the start of the conversation, including the user's goal."""
+    wire: List[Dict[str, Any]] = [{"role": "system", "content": system}]
+    images = 0
+    for m in messages:
+        if m["role"] == "user":
+            wire.append({"role": "user", "content": m["text"], "images": [i["data"] for i in m.get("images", [])]})
+        elif m["role"] == "assistant":
+            wire.append({"role": "assistant", "content": m.get("text") or "",
+                         "tool_calls": [{"function": {"name": c["name"], "arguments": c["args"]}} for c in m.get("tool_calls") or []]})
+        else:
+            for r in m["results"]:
+                wire.append({"role": "tool", "tool_name": r["name"], "content": ("ERROR: " if r["is_error"] else "") + r["content"]})
+            shots = [i["data"] for r in m["results"] for i in r.get("images", [])]
+            if shots:
+                wire.append({"role": "user", "content": "Screenshots returned by the tools above:", "images": shots})
+        images += len(wire[-1].get("images", []))
+    wire_tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                    "parameters": t["input_schema"]}} for t in tools]
+    # About 3 characters per token, 2000 tokens per image, and room for the answer.
+    need = (sum(len(w["content"]) + len(json.dumps(w.get("tool_calls", ""))) for w in wire) + len(json.dumps(wire_tools))) // 3 \
+        + 2000 * images + 4096
+    # shortcut: at most 32k, as more rarely fits a home GPU; raise it if long local runs start forgetting the goal.
+    body = {"model": p["model"], "messages": wire, "tools": wire_tools, "stream": False,
+            "options": {"num_ctx": 16384 if need <= 16384 else 32768}}
+    base = p["base_url"].rstrip("/").removesuffix("/v1")
+    async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10)) as client:
+        try:
+            resp = await client.post(base + "/api/chat", headers=_oa_headers(p), json=body)
+        except httpx.ConnectError as e:
+            raise ProviderError(f"Can't reach {base}. Is Ollama running?") from e
+    if resp.status_code != 200:
+        hint = " (pick a model that supports tools)" if "support tools" in resp.text.lower() else ""
+        raise ProviderError(f"{p.get('name')}: {_error_text(resp)} (HTTP {resp.status_code}){hint}")
+    data = resp.json()
+    msg = data.get("message") or {}
+    calls = [{"id": f"call_{uuid.uuid4().hex[:8]}", "name": c["function"].get("name"), "args": c["function"].get("arguments") or {}}
+             for c in msg.get("tool_calls") or []]
+    return {"text": (msg.get("content") or "").strip(), "tool_calls": calls, "raw": None,
+            "stop": data.get("done_reason"), "model": data.get("model", p["model"])}
+
+
 async def _openai_complete(p: Dict[str, Any], system: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]):
     if not p.get("base_url"):
         raise ProviderError(f"{p.get('name', 'This provider')} has no base URL. Set it in Settings.")
     if not p.get("model"):
         raise ProviderError(f"Pick a model for {p.get('name', 'this provider')} in Settings.")
+    if p.get("id") == "ollama":
+        return await _ollama_complete(p, system, messages, tools)
 
     def img_part(i):
         return {"type": "image_url", "image_url": {"url": f"data:{i['mime']};base64,{i['data']}"}}
