@@ -4,7 +4,7 @@
     python run_desktop.py --browser    # open in the default browser instead
     python run_desktop.py --port 8010  # use another port
 
-Running it again while it is already open just brings up another window on the running app.
+Running it again while it is already open brings the running app to the front.
 """
 
 import argparse
@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
 FROZEN = getattr(sys, "frozen", False)  # running as the packaged .exe: everything is bundled and there is no console
+TITLE = "Eye With AI Power"
 REQUIRED = ("fastapi", "uvicorn", "httpx", "mss", "PIL", "psutil")
 
 
@@ -66,6 +67,22 @@ def running_instance(port: int) -> bool:
         return False
 
 
+def focus_existing_window() -> bool:
+    """Bring the running app's window to the front. (A second window would die with the first one's backend.)"""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.restype = ctypes.c_void_p
+    hwnd = user32.FindWindowW(None, TITLE)
+    if not hwnd:
+        return False
+    if user32.IsIconic(ctypes.c_void_p(hwnd)):
+        user32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # SW_RESTORE
+    user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+    return True
+
+
 def port_free(port: int) -> bool:
     with socket.socket() as s:
         return s.connect_ex(("127.0.0.1", port)) != 0
@@ -78,7 +95,7 @@ def open_window(url: str, prefer_browser: bool, server=None) -> None:
             import webview  # pywebview
             storage = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "EyeWithAIPower" / "webview"
             storage.mkdir(parents=True, exist_ok=True)
-            webview.create_window("Eye With AI Power", url, width=1440, height=900, min_size=(900, 600),
+            webview.create_window(TITLE, url, width=1440, height=900, min_size=(900, 600),
                                   background_color="#25272B")
             # private_mode=False keeps localStorage (conversation history) between launches.
             webview.start(private_mode=False, storage_path=str(storage))
@@ -105,23 +122,23 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.environ.get("EYE_PORT", 8000)))
     args = parser.parse_args()
 
-    if running_instance(args.port):
-        log("Already running; opening another window.")
-        open_window(f"http://127.0.0.1:{args.port}", args.browser)
-        return
-
-    if FROZEN:
-        from backend.config import DATA_DIR
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        # A windowed .exe has no stdout/stderr, and uvicorn's logging needs them.
-        sys.stdout = sys.stderr = open(DATA_DIR / "eye.log", "w", encoding="utf-8", buffering=1)
-
     port = args.port
     while not port_free(port):
+        if running_instance(port):
+            if args.browser or not focus_existing_window():
+                webbrowser.open(f"http://127.0.0.1:{port}")
+            return
         port += 1
         if port > args.port + 20:
             log("No free port found near %d." % args.port)
             sys.exit(1)
+    if FROZEN:
+        from backend.config import DATA_DIR
+        # After the check above, so a second launch doesn't wipe the running app's log.
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        # A windowed .exe has no stdout/stderr, and uvicorn's logging needs them.
+        sys.stdout = sys.stderr = open(DATA_DIR / "eye.log", "w", encoding="utf-8", buffering=1)
+
     if port != args.port:
         log(f"Port {args.port} is busy; using {port}.")
 

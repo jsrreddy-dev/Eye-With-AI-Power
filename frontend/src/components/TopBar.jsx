@@ -17,7 +17,9 @@ function unityState(u) {
     return { kind: u.bridge_outdated ? 'warn' : 'ok', text: `${info.projectName} (${info.unityVersion})`,
       title: u.bridge_outdated ? 'The bridge in this project is out of date. Open setup to update it.' : u.status_message }
   }
-  return { kind: 'off', text: u.detection?.is_unity_editor_running ? 'bridge not installed' : 'not open', title: 'Open setup to connect Unity' }
+  const d = u.detection || {}
+  return { kind: 'off', title: 'Open setup to connect Unity',
+    text: !d.is_unity_editor_running ? 'not open' : d.open_project_has_bridge ? 'loading or compiling…' : 'bridge not installed' }
 }
 
 function blenderState(b) {

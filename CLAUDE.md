@@ -31,6 +31,8 @@ To test the Blender add-on inside a real Blender:
 blender -b --factory-startup --python backend/tests/blender_live_check.py
 ```
 
+`.github/workflows/ci.yml` builds the frontend and runs the tests on every branch push and pull request.
+
 Release: push a tag `vX.Y.Z` that matches `APP_VERSION` in `backend/main.py`. `.github/workflows/release.yml` tests, builds `EyeWithAIPower.spec` with PyInstaller, and publishes the zip. In the packaged app (`sys.frozen`) there is no console, and user data goes to `%LOCALAPPDATA%\EyeWithAIPower` (`DATA_DIR` in `backend/config.py`).
 
 The tests' `conftest.py` points `EYE_CONFIG_DIR` at a temp directory and clears API-key environment variables, so the tests never touch real settings. pytest-asyncio is not installed: async code is tested with `asyncio.run`.
@@ -51,12 +53,13 @@ The tests' `conftest.py` points `EYE_CONFIG_DIR` at a temp directory and clears 
 - `provider_manager.complete(system, messages, tools)` runs each turn, and `_run_tool` executes the tool calls.
 - Tool results are real. A failed call comes back to the model as an error and is shown as FAILED; nothing is simulated.
 - Events go to `subscribe()` listeners, which `main.py` fans out to `/ws/agent` (one queue per socket).
-- `eye_*` tools are implemented in `_dispatch`: plan, list windows, look at a window, and Blender→Unity handoff. A tool's `needs` field limits it to runs where those engines are connected.
+- `eye_*` tools are implemented in `_dispatch`: plan, list windows, look at a window, Blender→Unity handoff, and reading and editing scripts (`backend/agent/scripts.py`, directly on disk so it works while the project doesn't compile; edits are backed up to `DATA_DIR/backups`, and overwriting a script the model hasn't read is refused). A tool's `needs` field limits it to runs where those engines are connected.
 - Code tools (`code: True`) are offered only when `agent.allow_code_execution` is on.
 - Run reports are written to `artifacts/` (gitignored) and served by `GET /api/artifacts`.
 
 **Providers** (`backend/providers/manager.py`):
 - Each provider `type` has its own adapter: `anthropic` (SDK), `gemini` (REST), `openai_compatible` (OpenAI, OpenRouter, Groq, Ollama, custom and the rest; add one with a `_cloud(...)` line in `DEFAULT_PROVIDERS`) and `offline` (a keyword planner, used only when the user selects it).
+- Ollama goes through its native `/api/chat` (`_ollama_complete`), because only that can set `num_ctx`; the default context is smaller than our tool list and silently drops the goal.
 - A missing key raises `ProviderError`. It never falls back silently.
 - Anthropic requests use streaming plus `get_final_message`, prompt caching, and, for current Opus/Sonnet/Fable models, the server-side refusal fallback beta (`CLAUDE_FALLBACK_MODELS`).
 - Gemini replays its own raw parts to keep thought signatures.

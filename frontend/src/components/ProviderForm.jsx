@@ -21,7 +21,13 @@ export default function ProviderForm({ settings, onSaved }) {
 
   useEffect(() => {
     setKey(''); setBaseUrl(p.base_url || ''); setModel(p.model || ''); setResult(null); setModels([])
-    api(`/api/providers/${selected}/models`).then((d) => setModels(d.models)).catch(() => {})
+    let current = true
+    api(`/api/providers/${selected}/models`).then((d) => {
+      if (!current) return
+      setModels(d.models)
+      if (!p.model) setModel((m) => m || d.models[0]?.id || '') // local servers: start with one that is installed
+    }).catch(() => {})
+    return () => { current = false }
   }, [selected]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = async () => {

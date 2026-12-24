@@ -38,5 +38,8 @@ config/providers.json
 # Agent run reports (generated)
 artifacts/
 
+# Copies of scripts made before the agent edits them
+backups/
+
 # Test scratch
 .pytest_cache/

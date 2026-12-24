@@ -20,7 +20,7 @@ The app isn't code-signed, so Windows may show "Windows protected your PC" the f
 - **Live view of any window.** Watch Unity, Blender or any other app, and drag over an area to focus on it. Console errors, Play mode changes and large visual changes are logged as they happen. The agent can also look at any window on its own.
 - **Reference images.** Paste, drop or attach up to 4 images (concept art, a screenshot) with your request.
 - **Any AI, with your own key.** 24 cloud services, local models through Ollama or LM Studio, and any other OpenAI-compatible server. There is also an offline planner that needs no AI. Models that can't read images keep working: screenshots are dropped for them automatically. If Claude declines a request, it retries on a fallback Claude model.
-- **Undo a whole request in Unity** with one button, and **Try again** on requests that failed. **Fix these errors** hands any Unity console errors back to the agent. Press Esc to stop a request.
+- **Undo a whole request in Unity** with one button, and **Try again** on requests that failed. **Fix these errors** hands any Unity console errors back to the agent, which reads the script and changes only the lines that need it. Press Esc to stop a request.
 - **A report for every run.** Each request produces a summary, a checklist, and a log of every action with its arguments and results.
 
 ## Supported versions
@@ -71,7 +71,7 @@ The setup screen opens the first time you start the app. You can reopen it later
 
 ## Settings
 
-- **Let the agent write code** is off by default. When on, the agent can create C# scripts and run Python in Blender, with your user's permissions.
+- **Let the agent write code** is off by default. When on, the agent can create and edit C# scripts and run Python in Blender, with your user's permissions. Before it changes a script it saves a copy in `backups/` (for the downloaded app, `%LOCALAPPDATA%\EyeWithAIPower\backups`). Undo doesn't cover scripts.
 - **Send screenshots to the AI** lets the agent check its work visually.
 - **Most steps per request** limits how many actions one request can take (25 by default).
 - **Live view settings:** frame rate, how much of the view must change to log a change, and which Unity events to show.
@@ -91,6 +91,8 @@ cd frontend; npm install; npm run dev  # UI with hot reload on :5173 (run the ba
 ```powershell
 blender -b --factory-startup --python backend/tests/blender_live_check.py
 ```
+
+GitHub Actions runs the tests on every push and pull request.
 
 To publish a release, set `APP_VERSION` in `backend/main.py`, commit, and push a matching tag (`v2.0.0`). GitHub Actions runs the tests, builds the app, checks that it starts, and publishes the zip. To build it yourself after `npm run build`:
 

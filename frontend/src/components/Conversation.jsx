@@ -96,7 +96,7 @@ function Plan({ steps }) {
 }
 
 /** Follow-up actions under a finished run: undo it in Unity, try again, or fix the errors it left. */
-function RunActions({ run, isLast, busy, agent }) {
+function RunActions({ run, isLast, busy, agent, onFix }) {
   const [confirming, setConfirming] = useState(false)
   const [state, setState] = useState(null) // { ok, message }
   const r = run.result || {}
@@ -119,7 +119,7 @@ function RunActions({ run, isLast, busy, agent }) {
     <div className="run-actions">
       {canUndo && (confirming
         ? <>
-            <span>Undo everything this request changed in Unity?</span>
+            <span>Undo everything this request changed in the Unity scene? Scripts and files it added or edited stay.</span>
             <button className="danger" onClick={undo}>Undo changes</button>
             <button className="quiet" onClick={() => setConfirming(false)}>Keep them</button>
           </>
@@ -128,18 +128,14 @@ function RunActions({ run, isLast, busy, agent }) {
         <button className="quiet" disabled={busy} onClick={() => agent.start(run.goal, run.images || [])}><RotateCcw size={14} /> Try again</button>
       )}
       {!confirming && errors.length > 0 && (
-        <button className="quiet" disabled={busy} onClick={() => agent.start(fixGoal(errors))}><Wrench size={14} /> Fix these errors</button>
+        <button className="quiet" disabled={busy} onClick={() => onFix(errors)}><Wrench size={14} /> Fix these errors</button>
       )}
       {state && <span className={state.ok ? 'ok' : 'bad'} role="status">{state.message}</span>}
     </div>
   )
 }
 
-export const fixGoal = (errors) =>
-  'Fix these Unity console errors:\n' +
-  errors.slice(0, 5).map((e) => `- ${(e.message || String(e)).split('\n')[0]}`).join('\n')
-
-function Run({ run, onImage, onOpenSettings, isLast, agent }) {
+function Run({ run, onImage, onOpenSettings, isLast, agent, onFix }) {
   const r = run.result
   const live = run.status === 'running' || run.status === 'starting'
   return (
@@ -184,14 +180,14 @@ function Run({ run, onImage, onOpenSettings, isLast, agent }) {
             </div>
           )}
           {run.undone && <p className="result-meta">Its changes were undone in Unity.</p>}
-          <RunActions run={run} isLast={isLast} busy={agent.running} agent={agent} />
+          <RunActions run={run} isLast={isLast} busy={agent.running} agent={agent} onFix={onFix} />
         </div>
       )}
     </article>
   )
 }
 
-export default function Conversation({ agent, health, onOpenSetup, onOpenSettings, onImage }) {
+export default function Conversation({ agent, health, onOpenSetup, onOpenSettings, onImage, onFix }) {
   const [draft, setDraft] = useState('')
   const [attachments, setAttachments] = useState([])
   const [dragging, setDragging] = useState(false)
@@ -255,7 +251,7 @@ export default function Conversation({ agent, health, onOpenSetup, onOpenSetting
             )}
           </div>
         )}
-        {runs.map((run, i) => <Run key={run.id} run={run} onImage={onImage} onOpenSettings={onOpenSettings}
+        {runs.map((run, i) => <Run key={run.id} run={run} onImage={onImage} onFix={onFix} onOpenSettings={onOpenSettings}
           isLast={i === runs.length - 1} agent={agent} />)}
         <div ref={endRef} />
       </div>

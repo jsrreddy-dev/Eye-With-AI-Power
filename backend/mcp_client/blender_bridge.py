@@ -230,7 +230,7 @@ class BlenderBridge:
         except BridgeUnavailable:
             if await self.connect():
                 return await self.client.call_socket(method, params, timeout=timeout)
-            raise BridgeUnavailable("Blender is not connected. Open Blender after installing the bridge from the Setup Wizard.")
+            raise BridgeUnavailable("Blender is not connected. Install the add-on from the setup screen, then open Blender.")
 
     def _cached_detection(self) -> Dict[str, Any]:
         """Install scans touch the disk and every process; health is polled often, so reuse them briefly."""
@@ -259,7 +259,7 @@ class BlenderBridge:
         health = await self.check_health()
         if not health["connected"]:
             return {"success": False, "details": health,
-                    "message": "Blender bridge not reachable. Install it from the Setup Wizard, then open (or restart) Blender."}
+                    "message": "Blender is not reachable. Install the add-on, then open (or restart) Blender."}
         info = health["blender_info"]
         return {"success": True, "version_info": info, "port": self.port,
                 "message": f"Talking to Blender {info.get('blender_version')} ({info.get('object_count')} objects, file {info.get('file')})."}

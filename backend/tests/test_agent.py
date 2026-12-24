@@ -222,3 +222,54 @@ def test_unity_undo_point_offered_only_after_unity_changes(monkeypatch):
         [("", [("Unity_GetHierarchy", {})]), ("Looked.", [])]))
     result, _ = run(AgenticPlanner(UndoEngine(), FakeEngine(connected=False)))
     assert result["unity_undo"] is None  # nothing changed, nothing to undo
+
+
+def unity_project(tmp_path, monkeypatch, source=b"class A\r\n{\r\n    int x = 1\r\n}\r\n"):
+    from backend.agent import scripts
+    monkeypatch.setattr(scripts, "BACKUP_DIR", tmp_path / "backups")
+    file = tmp_path / "Proj" / "Assets" / "A.cs"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(source)
+    unity = FakeEngine()
+    unity.info["projectPath"] = str(tmp_path / "Proj")
+    settings_manager.settings["agent"]["allow_code_execution"] = True
+    return unity, file
+
+
+def test_edit_script_changes_one_place_and_keeps_a_backup(monkeypatch, tmp_path):
+    unity, file = unity_project(tmp_path, monkeypatch)
+    before = file.read_bytes()
+    monkeypatch.setattr(planner_mod.provider_manager, "complete", scripted([
+        ("", [("eye_read_script", {"path": r"Assets\A.cs"})]),
+        ("", [("eye_edit_script", {"path": "Assets/A.cs", "old_text": "{\n    int x = 1\n", "new_text": "{\n    int x = 1;\n"})]),
+        ("Fixed.", [])]))
+    result, _ = run(AgenticPlanner(unity, FakeEngine(connected=False)))
+    assert result["success"] and file.read_bytes() == before.replace(b"x = 1", b"x = 1;")  # CRLF kept
+    assert [b.read_bytes() for b in (tmp_path / "backups").iterdir()] == [before]
+    assert ("Unity_RefreshAssets", {}) in unity.calls
+
+
+def test_scripts_stay_inside_assets_and_edits_must_be_unambiguous(monkeypatch, tmp_path):
+    from backend.agent import scripts
+    unity, file = unity_project(tmp_path, monkeypatch, b"a b a")
+    (tmp_path / "Proj" / "secret.cs").write_text("no")
+    for bad in ("secret.cs", "Assets/../secret.cs", str(tmp_path / "Proj" / "secret.cs"), "Assets/none.cs", ""):
+        with pytest.raises(ValueError):
+            scripts.resolve(unity.info["projectPath"], bad)
+    for old in ("a", "zzz", ""):
+        with pytest.raises(ValueError):
+            scripts.edit(file, old, "x")
+    assert file.read_bytes() == b"a b a"
+    file.write_text("\n".join(f"line {i} " + "x" * 90 for i in range(400)))
+    first = scripts.read(file)
+    assert scripts.read(file, first["next_start_line"])["contents"].startswith(f"line {first['next_start_line'] - 1} ")
+
+
+def test_overwriting_an_unread_script_is_refused(monkeypatch, tmp_path):
+    unity, _ = unity_project(tmp_path, monkeypatch)
+    overwrite = ("Unity_CreateScript", {"path": "Assets/A.cs", "contents": "class A {}", "overwrite": True})
+    monkeypatch.setattr(planner_mod.provider_manager, "complete", scripted([
+        ("", [overwrite]), ("", [("eye_read_script", {"path": "Assets/A.cs"})]), ("", [overwrite]), ("Done.", [])]))
+    result, _ = run(AgenticPlanner(unity, FakeEngine(connected=False)))
+    assert [e["status"] for e in result["execution_log"]] == ["FAILED", "SUCCESS", "SUCCESS"]
+    assert sum(c[0] == "Unity_CreateScript" for c in unity.calls) == 1
