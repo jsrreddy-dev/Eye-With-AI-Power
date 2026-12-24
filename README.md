@@ -21,7 +21,7 @@ The app isn't code-signed, so Windows may show "Windows protected your PC" the f
 - **Checks its work.** It captures the Scene view or the Blender viewport, reads new Unity console errors, and reports anything it broke.
 - **Live view of any window.** Watch Unity, Blender or any other app, and drag over an area to focus on it. Console errors, Play mode changes and large visual changes are logged as they happen. The agent can also look at any window on its own.
 - **Reference images.** Paste, drop or attach up to 4 images (concept art, a screenshot) with your request.
-- **Any AI, with your own key.** 24 cloud services, local models through Ollama or LM Studio, and any other OpenAI-compatible server. There is also an offline planner that needs no AI. Models that can't read images keep working: screenshots are dropped for them automatically. If Claude declines a request, it retries on a fallback Claude model.
+- **Any AI, with your own key.** 48 cloud services, including Ollama Cloud, local models through Ollama or LM Studio, and any other OpenAI-compatible server. There is also an offline planner that needs no AI. Models that can't read images keep working: screenshots are dropped for them automatically. If Claude declines a request, it retries on a fallback Claude model.
 - **Undo a whole request in Unity** with one button, and **Try again** on requests that failed. **Fix these errors** hands any Unity console errors back to the agent, which reads the script and changes only the lines that need it. Press Esc to stop a request.
 - **A report for every run.** Each request produces a summary, a checklist, and a log of every action with its arguments and results.
 
@@ -54,8 +54,8 @@ Everyone uses their own account with the AI service they choose, and that servic
 
 | | Services |
 |---|---|
-| Cloud | Anthropic Claude, Google Gemini, OpenAI, xAI Grok, DeepSeek, Mistral, Cohere, Moonshot Kimi, Z.ai GLM, Alibaba Qwen, MiniMax |
-| Cloud, many models on one key | OpenRouter, Vercel AI Gateway, Hugging Face, NVIDIA NIM, Groq, Cerebras, Together AI, Fireworks AI, SambaNova, DeepInfra, Nebius, Novita AI, SiliconFlow |
+| Cloud | Anthropic Claude, Google Gemini, OpenAI, xAI Grok, DeepSeek, Mistral, Cohere, Moonshot Kimi, Z.ai GLM, Alibaba Qwen, MiniMax, Meta, StepFun, Xiaomi MiMo, Inception Mercury, Upstage Solar, Arcee AI |
+| Cloud, many models on one key | Ollama Cloud, OpenRouter, Vercel AI Gateway, OpenCode, Requesty, Poe, Kilo Gateway, Venice AI, Hugging Face, NVIDIA NIM, Groq, Cerebras, Together AI, Fireworks AI, SambaNova, DeepInfra, Nebius, Novita AI, SiliconFlow, BytePlus ModelArk, Baseten, CoreWeave, Crusoe, GMI Cloud, Friendli, io.net, Chutes, DigitalOcean, Vultr, Scaleway, OVHcloud |
 | On your PC, no key | Ollama, LM Studio |
 | Anything else | *Any other (OpenAI-compatible)*: enter its address, key and model. Works for vLLM, llama.cpp, LiteLLM, Azure OpenAI (`https://<resource>.openai.azure.com/openai/v1`) and similar |
 

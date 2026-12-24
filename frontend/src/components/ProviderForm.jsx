@@ -12,6 +12,7 @@ export default function ProviderForm({ settings, onSaved }) {
   const [model, setModel] = useState(p.model || '')
   const [models, setModels] = useState([])
   const [busy, setBusy] = useState(null)
+  const [search, setSearch] = useState('')
   const [result, setResult] = useState(null)
   const list = useRef(null)
 
@@ -50,12 +51,15 @@ export default function ProviderForm({ settings, onSaved }) {
   }
 
   const ids = [...Object.keys(providers).filter((id) => id !== 'offline'), 'offline'].filter((id) => providers[id])
+  const shown = ids.filter((id) => providers[id].name.toLowerCase().includes(search.trim().toLowerCase()))
   const editableUrl = selected === 'custom' || p.is_local
 
   return (
     <div className="provider-form">
+      <div className="provider-picker">
+      <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search providers" aria-label="Search providers" />
       <div className="provider-list" ref={list} role="radiogroup" aria-label="AI provider">
-        {ids.map((id) => {
+        {shown.map((id) => {
           const info = providers[id]
           return (
             <label key={id} className={`provider-option ${selected === id ? 'selected' : ''}`}>
@@ -67,6 +71,8 @@ export default function ProviderForm({ settings, onSaved }) {
             </label>
           )
         })}
+        {!shown.length && <p className="muted small">Not listed? Clear the search and pick "Any other (OpenAI-compatible)".</p>}
+      </div>
       </div>
 
       <div className="provider-detail">

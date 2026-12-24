@@ -59,7 +59,7 @@ The tests' `conftest.py` points `EYE_CONFIG_DIR` at a temp directory and clears 
 
 **Providers** (`backend/providers/manager.py`):
 - Each provider `type` has its own adapter: `anthropic` (SDK), `gemini` (REST), `openai_compatible` (OpenAI, OpenRouter, Groq, Ollama, custom and the rest; add one with a `_cloud(...)` line in `DEFAULT_PROVIDERS`) and `offline` (a keyword planner, used only when the user selects it).
-- Ollama goes through its native `/api/chat` (`_ollama_complete`), because only that can set `num_ctx`; the default context is smaller than our tool list and silently drops the goal.
+- Local Ollama (not `ollama_cloud`) goes through its native `/api/chat` (`_ollama_complete`), because only that can set `num_ctx`; the default context is smaller than our tool list and silently drops the goal.
 - A missing key raises `ProviderError`. It never falls back silently.
 - Anthropic requests use streaming plus `get_final_message`, prompt caching, and, for current Opus/Sonnet/Fable models, the server-side refusal fallback beta (`CLAUDE_FALLBACK_MODELS`).
 - Gemini replays its own raw parts to keep thought signatures.

@@ -264,6 +264,16 @@ def test_every_provider_is_usable():
             assert p["base_url"].startswith("https://") and p["key_url"].startswith("https://"), pid
 
 
+def test_ollama_cloud_is_a_normal_cloud_service(monkeypatch):
+    """Only the local server needs the num_ctx workaround; the cloud runs models at full context."""
+    from backend.config import DEFAULT_PROVIDERS
+    cap = _Capture({"choices": [{"message": {"content": "hi"}}]}).install(monkeypatch)
+    p = {"id": "ollama_cloud", **DEFAULT_PROVIDERS["ollama_cloud"], "model": "m", "api_key": "k"}
+    assert asyncio.run(pm.provider_manager.complete("sys", TRANSCRIPT, TOOLS_SUBSET, p))["text"] == "hi"
+    assert cap.url == "https://ollama.com/v1/chat/completions" and cap.headers["Authorization"] == "Bearer k"
+    assert "options" not in cap.body
+
+
 def test_ollama_uses_its_own_api_with_room_for_the_goal(monkeypatch):
     cap = _Capture({"model": "q", "done_reason": "stop", "message": {"content": "", "tool_calls": [
         {"function": {"name": "Unity_GetProjectVersion", "arguments": {"a": 1}}}]}})
